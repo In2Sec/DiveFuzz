@@ -4,6 +4,7 @@ import importlib
 
 import pytest
 
+from generator.asm_template_manager.ext_list import extension_weights
 from generator.instr_generator import get_instruction_format
 from generator.instr_generator.formats import INSTRUCTION_FORMATS
 
@@ -24,18 +25,44 @@ def test_special_probabilities_name_known_extensions(profile):
     assert not missing, f"{profile}: no INSTRUCTION_FORMATS entry for {missing}"
 
 
+def _weights(profile):
+    allowed = ALLOWED.ALLOWED_EXT_PROFILES[profile]
+    return dict(zip(allowed, extension_weights(allowed, SPECIAL.SPECIAL_PROB_PROFILES[profile])))
+
+
+@pytest.mark.parametrize("profile", sorted(ALLOWED.ALLOWED_EXT_PROFILES))
+def test_extension_weights(profile):
+    # extension_weights() raises on duplicates and on special probabilities
+    # that leave nothing for the other extensions.
+    weights = _weights(profile)
+    assert all(w >= 0 for w in weights.values())
+    assert abs(sum(weights.values()) - 1) < 1e-9
+    special = SPECIAL.SPECIAL_PROB_PROFILES[profile]
+    if any(ext not in special for ext in weights):
+        # Some extensions share the leftover, so the values written in the
+        # table are exactly the probabilities used.
+        for ext, w in weights.items():
+            if ext in special:
+                assert abs(w - special[ext]) < 1e-9, (ext, w, special[ext])
+
+
+@pytest.mark.parametrize("profile", sorted(SPECIAL.SPECIAL_PROB_PROFILES))
+def test_special_entries_outside_the_profile_are_zero(profile):
+    # Entries for extensions the profile does not allow are ignored; only
+    # 0 entries (used to mark disabled extensions) may stay.
+    allowed = ALLOWED.ALLOWED_EXT_PROFILES[profile]
+    stray = {e: p for e, p in SPECIAL.SPECIAL_PROB_PROFILES[profile].items() if e not in allowed and p}
+    assert not stray, f"{profile}: non-zero weights for extensions it does not allow: {stray}"
+
+
 @pytest.mark.parametrize("profile", sorted(ALLOWED.ALLOWED_EXT_PROFILES))
 def test_fence_i_is_not_overweighted(profile):
-    # Same computation as generate_instrs.py. fence.i writes no register, so
-    # with -e nearly every extra pick is rejected; see FENCE_I_PROB.
-    allowed = ALLOWED.ALLOWED_EXT_PROFILES[profile]
-    special = SPECIAL.SPECIAL_PROB_PROFILES[profile]
-    if "RV_ZIFENCEI" not in allowed:
-        return
-    default = (1 - sum(special.values())) / (len(allowed) - len(special))
-    weights = {ext: special.get(ext, default) for ext in allowed}
-    share = weights["RV_ZIFENCEI"] / sum(weights.values())
-    assert share < 0.01, f"{profile}: fence.i is {share:.1%} of extension picks"
+    # fence.i writes no register, so with -e nearly every extra pick is
+    # rejected; see FENCE_I_PROB.
+    weights = _weights(profile)
+    if "RV_ZIFENCEI" in weights:
+        share = weights["RV_ZIFENCEI"]
+        assert share < 0.01, f"{profile}: fence.i is {share:.1%} of extension picks"
 
 
 def test_no_instruction_is_defined_twice():

@@ -94,12 +94,18 @@ SPECIAL_PROB_GENERAL = {
     # 'RV_F_ZFINX':0.36,
     # 'RV_C': 0.004, 
     # 'RV_M': 0.0296,\
-    'RV_A': 0.004, \
-    'RV_ZBS':0.14,\
-    'RV_ZBKB': 0.17,\
-    'RV_32B':0.05,\
-    'RV_ZBKX': 0.02,\
-    'RV_V': 0.3,
+    # The values below are the shares these extensions actually had. The
+    # table used to say RV_A 0.004, RV_ZBKB 0.17, RV_ZBKX 0.02 and RV_V 0.3,
+    # but stale entries for RV_ZBS (0.14) and RV_32B (0.05), which this
+    # profile does not allow (RV_32B is the RV32 draft-B set), and a duplicate
+    # RV64_I in ALLOWED_EXT_COMPARE skewed the computation. Keeping the shares
+    # keeps the instruction variety of the default profile unchanged.
+    'RV_A': 0.0047, \
+    # 'RV_ZBS':0.14,\
+    'RV_ZBKB': 0.2017,\
+    # 'RV_32B':0.05,\
+    'RV_ZBKX': 0.0237,\
+    'RV_V': 0.3559,
     'RV_ZIFENCEI': FENCE_I_PROB,
     # 'ILL':0.8
 }

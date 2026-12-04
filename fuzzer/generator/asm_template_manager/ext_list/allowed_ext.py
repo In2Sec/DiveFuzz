@@ -17,7 +17,6 @@ ALLOWED_EXT_CVA6 = [
     "RV64_I", \
     "RV_ZIFENCEI", \
     "RV_I", \
-    "RV64_I", \
     "RV_F", \
     "RV_D", \
     "RV64_F", \
@@ -46,7 +45,6 @@ ALLOWED_EXT_CVA6_CASCADE = [
     "RV64_I", \
     "RV_ZIFENCEI", \
     "RV_I", \
-    "RV64_I", \
     "RV_F", \
     "RV_D", \
     "RV64_F", \
@@ -78,7 +76,6 @@ ALLOWED_EXT_COMPARE = [
     "RV64_I", \
     "RV_ZIFENCEI", \
     "RV_I", \
-    "RV64_I", \
     "RV_F", \
     "RV_D", \
     "RV64_F", \

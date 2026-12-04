@@ -360,20 +360,9 @@ def generate_instructions(
             except Exception:
                 encoder = None
 
-        # Calculate the total of explicitly assigned probabilities
-        total_specified_prob = sum(allowed_ext.special_probabilities.values())
-        remaining_prob = 1 - total_specified_prob
-        remaining_ext_count = len(allowed_ext.allowed_ext) - len(
-            allowed_ext.special_probabilities
-        )
-        default_prob_for_remaining = remaining_prob / (remaining_ext_count)
-        # Build a probability list for all extensions
-        probabilities = [
-            allowed_ext.special_probabilities.get(ext, default_prob_for_remaining)
-            for ext in allowed_ext.allowed_ext
-        ]
-        # Normalize to ensure the sum of probabilities equals 1
-        probabilities = [float(i) / sum(probabilities) for i in probabilities]
+        # Probability of each allowed extension (special probabilities, the
+        # rest shared equally), aligned with allowed_ext.allowed_ext
+        probabilities = allowed_ext.extension_weights()
         # RU: RD、RS、FRD、FRS
         rd_history = RegisterHistory()
         rs_history = RegisterHistory()
