@@ -76,6 +76,16 @@ SPECIAL_PROB_RV32 = {
     'ILL':0.001
 }
 
+# fence.i is the only RV_ZIFENCEI instruction and changes no register, so with
+# elimination (-e) nearly every pick after the first is rejected as a duplicate
+# write-back: on XiangShan, with RV_ZIFENCEI weighted like every other extension,
+# it took 24% of all validation attempts for one accepted fence.i per seed.
+# Without -e it made up 5-14% of the instructions. Give it the weight already
+# used in the CVA6 tables (about one instruction's share) in every profile that
+# had no weight for it; the other extensions share the rest as before.
+FENCE_I_PROB = 0.0042
+
+
 # ========= 4) GENERAL =========
 SPECIAL_PROB_GENERAL = {
     # 'RV_ZICSR': 0.023, 'RV_ZIFENCEI': 0.001, \
@@ -89,7 +99,8 @@ SPECIAL_PROB_GENERAL = {
     'RV_ZBKB': 0.17,\
     'RV_32B':0.05,\
     'RV_ZBKX': 0.02,\
-    'RV_V': 0.3
+    'RV_V': 0.3,
+    'RV_ZIFENCEI': FENCE_I_PROB,
     # 'ILL':0.8
 }
 SPECIAL_PROB_BASE = {
@@ -100,28 +111,28 @@ SPECIAL_PROB_BASE = {
 # NutShell: balanced probability for I/M/A extensions
 # Empty dict means uniform distribution across all allowed extensions
 SPECIAL_PROB_NUTSHELL = {
-    # Use uniform distribution by default
+    'RV_ZIFENCEI': FENCE_I_PROB,  # the rest: uniform over the other extensions
 }
 
 SPECIAL_PROB_NUTSHELL_RV32 = {
-    # Use uniform distribution by default
+    'RV_ZIFENCEI': FENCE_I_PROB,  # the rest: uniform over the other extensions
 }
 
 SPECIAL_PROB_BOOM = {
-    
+    'RV_ZIFENCEI': FENCE_I_PROB,  # the rest: uniform over the other extensions
 }
 
 SPECIAL_PROB_XINAGSHAN = {
-
+    'RV_ZIFENCEI': FENCE_I_PROB,  # the rest: uniform over the other extensions
 }
 
 # ========= 8) Rocket (RV64GC) =========
 SPECIAL_PROB_ROCKET = {
-    # Use uniform distribution by default
+    'RV_ZIFENCEI': FENCE_I_PROB,  # the rest: uniform over the other extensions
 }
 
 SPECIAL_PROB_ROCKET_RV32 = {
-    # Use uniform distribution by default
+    'RV_ZIFENCEI': FENCE_I_PROB,  # the rest: uniform over the other extensions
 }
 
 SPECIAL_PROB_PROFILES = {

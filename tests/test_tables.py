@@ -24,6 +24,20 @@ def test_special_probabilities_name_known_extensions(profile):
     assert not missing, f"{profile}: no INSTRUCTION_FORMATS entry for {missing}"
 
 
+@pytest.mark.parametrize("profile", sorted(ALLOWED.ALLOWED_EXT_PROFILES))
+def test_fence_i_is_not_overweighted(profile):
+    # Same computation as generate_instrs.py. fence.i writes no register, so
+    # with -e nearly every extra pick is rejected; see FENCE_I_PROB.
+    allowed = ALLOWED.ALLOWED_EXT_PROFILES[profile]
+    special = SPECIAL.SPECIAL_PROB_PROFILES[profile]
+    if "RV_ZIFENCEI" not in allowed:
+        return
+    default = (1 - sum(special.values())) / (len(allowed) - len(special))
+    weights = {ext: special.get(ext, default) for ext in allowed}
+    share = weights["RV_ZIFENCEI"] / sum(weights.values())
+    assert share < 0.01, f"{profile}: fence.i is {share:.1%} of extension picks"
+
+
 def test_no_instruction_is_defined_twice():
     # get_instruction_type maps each mnemonic to the one extension defining it.
     seen, twice = {}, []
