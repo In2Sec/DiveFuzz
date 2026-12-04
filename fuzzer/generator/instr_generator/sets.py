@@ -463,7 +463,6 @@ INSTRUCTION_SETS = {
         "crc32c.b": ['rd', 'rs1'],
         "crc32c.w": ['rd', 'rs1'],
         "cpop": ['rd', 'rs1'],
-        "minu": ['rd', 'rs1'],
         "xperm.n": ['rd', 'rs1', 'rs2'],
         "xperm.b": ['rd', 'rs1', 'rs2'],
         "xperm.h": ['rd', 'rs1', 'rs2'],
