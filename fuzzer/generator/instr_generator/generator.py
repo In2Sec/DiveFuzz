@@ -153,6 +153,22 @@ def generate_random_v_instruction():
     return instruction
 
 
+def normalize_operand_separators(instr):
+    """
+    Remove separators left behind by optional operands.
+
+    Optional operands can substitute to an empty string - the vector vm field
+    is either 'v0.t' or absent, and nf is always absent - which leaves dangling
+    or doubled separators such as "vsuxei16.v v28, (t0), v20, , ".
+    Normalize them away so the emitted line is always valid assembly.
+    """
+    if ", ," in instr or instr.rstrip().endswith(","):
+        while ", ," in instr:
+            instr = instr.replace(", ,", ",")
+        instr = instr.rstrip().rstrip(",").rstrip()
+    return instr
+
+
 def get_instruction_type(instruction):
     for instr_type, instr_list in INSTRUCTION_SETS.items():
         if instruction in instr_list:
@@ -317,14 +333,7 @@ def generate_new_instr(new_instr_op, extension, rd_history, rs_history,\
     for var, replacement in new_parts.items():
         new_instr = new_instr.replace("{" + var + "}", replacement)
 
-    # Optional operands can substitute to an empty string - the vector vm field
-    # is either 'v0.t' or absent, and nf is always absent - which leaves dangling
-    # or doubled separators such as "vsuxei16.v v28, (t0), v20, , ".
-    # Normalize them away so the emitted line is always valid assembly.
-    if ", ," in new_instr or new_instr.rstrip().endswith(","):
-        while ", ," in new_instr:
-            new_instr = new_instr.replace(", ,", ",")
-        new_instr = new_instr.rstrip().rstrip(",").rstrip()
+    new_instr = normalize_operand_separators(new_instr)
 
 
 # FOR CVA6 TEST

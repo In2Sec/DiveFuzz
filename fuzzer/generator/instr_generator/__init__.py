@@ -23,4 +23,5 @@ from .generator import (
     generate_new_instr,
     gen_imm,
     generate_random_v_instruction,
+    normalize_operand_separators,
 )

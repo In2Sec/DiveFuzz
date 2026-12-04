@@ -18,6 +18,7 @@ from ...instr_generator import (
     special_instr,
     variable_range,
     gen_imm,
+    normalize_operand_separators,
 )
 
 def modify_instruction_dec(ori_instr, rand_instr, increase_prob, extension):
@@ -70,7 +71,7 @@ def modify_instruction_dec(ori_instr, rand_instr, increase_prob, extension):
     for var, replacement in new_parts.items():
         new_instr = new_instr.replace("{" + var + "}", replacement)
 
-    return new_instr
+    return normalize_operand_separators(new_instr)
 
 
 
@@ -146,7 +147,7 @@ def modify_instruction_inc(ori_instr, increase_prob, extension):
     for var, replacement in new_parts.items():
         new_instr = new_instr.replace("{" + var + "}", replacement)
 
-    return new_instr
+    return normalize_operand_separators(new_instr)
 
 
 #TODO If you refer to the historical write data when generating instructions, you can change the following code.
