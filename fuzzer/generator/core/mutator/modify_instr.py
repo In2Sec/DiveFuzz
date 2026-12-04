@@ -33,6 +33,10 @@ def modify_instruction_dec(ori_instr, rand_instr, increase_prob, extension):
     instr_parts = rand_instr.split()
     instr_key = instr_parts[0]
     instr_format = INSTRUCTION_FORMATS.get(extension, {}).get(instr_key, {})
+    if not instr_format:
+        # Without a format the instruction cannot be rebuilt; an empty
+        # result would delete it from the seed, so keep the original.
+        return ori_instr
     format_str = instr_format.get("format", "")
     variables = instr_format.get("variables", [])
     # ...
@@ -91,6 +95,9 @@ def modify_instruction_inc(ori_instr, increase_prob, extension):
     instr_key = instr_parts[instr_key_index]
 
     instr_format = INSTRUCTION_FORMATS.get(extension, {}).get(instr_key, {})
+    if not instr_format:
+        # See modify_instruction_dec: never turn an instruction into an empty line.
+        return ori_instr
     format_str = instr_format.get("format", "")
     variables = instr_format.get("variables", [])
     # Parse format strings and build mapping
