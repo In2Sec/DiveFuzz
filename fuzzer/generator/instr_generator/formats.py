@@ -304,7 +304,7 @@ INSTRUCTION_FORMATS = {
             "category": "ARITHMETIC"
         },
         "clmulr": {
-            "format": "clmulh {RD}, {RS1}, {RS2}",
+            "format": "clmulr {RD}, {RS1}, {RS2}",
             "variables": [
                 "RD",
                 "RS1",
