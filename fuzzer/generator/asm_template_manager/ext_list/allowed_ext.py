@@ -15,7 +15,7 @@
 ALLOWED_EXT_CVA6 = [
     "RV_ZICSR", \
     "RV64_I", \
-    "rv_zifencei", \
+    "RV_ZIFENCEI", \
     "RV_I", \
     "RV64_I", \
     "RV_F", \
@@ -44,7 +44,7 @@ ALLOWED_EXT_CVA6 = [
 ALLOWED_EXT_CVA6_CASCADE = [
     "RV_ZICSR", \
     "RV64_I", \
-    "rv_zifencei", \
+    "RV_ZIFENCEI", \
     "RV_I", \
     "RV64_I", \
     "RV_F", \
@@ -61,14 +61,14 @@ ALLOWED_EXT_CVA6_CASCADE = [
 # ========= 3) RV32 =========
 ALLOWED_EXT_RV32 = [
     "RV_ZICSR", \
-    "rv_zifencei", \
+    "RV_ZIFENCEI", \
     "RV_I", \
     "RV_M", \
     "RV32_ZPN", \
     "RV_ZBKB", \
     "RV_ZBKC", \
-    "rv_32B",\
-    "rv_zbs",\
+    "RV_32B",\
+    "RV_ZBS",\
     "ILL"
 ]
 
@@ -76,7 +76,7 @@ ALLOWED_EXT_RV32 = [
 ALLOWED_EXT_COMPARE = [
     "RV_ZICSR", \
     "RV64_I", \
-    "rv_zifencei", \
+    "RV_ZIFENCEI", \
     "RV_I", \
     "RV64_I", \
     "RV_F", \
@@ -121,7 +121,7 @@ ALLOWED_EXT_BASE = [
 # Does NOT support: F, D (no FPU)
 ALLOWED_EXT_NUTSHELL = [
     "RV_ZICSR",       # CSR instructions
-    "rv_zifencei",    # FENCE.I instruction
+    "RV_ZIFENCEI",    # FENCE.I instruction
     "RV_I",           # Base integer instructions
     "RV64_I",         # RV64 specific instructions (e.g., LD, SD, ADDIW)
     "RV_M",           # Multiplication extension
@@ -135,7 +135,7 @@ ALLOWED_EXT_NUTSHELL = [
 # NutShell RV32 mode (without 64-bit instructions)
 ALLOWED_EXT_NUTSHELL_RV32 = [
     "RV_ZICSR",
-    "rv_zifencei",
+    "RV_ZIFENCEI",
     "RV_I",
     "RV_M",
     "RV_A",
@@ -150,7 +150,7 @@ ALLOWED_EXT_NUTSHELL_RV32 = [
 # Does NOT support: V (vector), Zfh (half-precision FP), B (bit manipulation), ZK* (crypto)
 ALLOWED_EXT_BOOM = [
     "RV_ZICSR",       # CSR instructions
-    "rv_zifencei",    # FENCE.I instruction
+    "RV_ZIFENCEI",    # FENCE.I instruction
     "RV_I",           # Base integer instructions
     "RV64_I",         # RV64 specific instructions (e.g., LD, SD, ADDIW)
     "RV_M",           # Multiplication extension
@@ -181,7 +181,7 @@ ALLOWED_EXT_BOOM = [
 # To re-enable, modify Spike's platform.h DEFAULT_ISA to include these extensions
 ALLOWED_EXT_XIANGSHAN = [
     "RV_ZICSR",       # CSR instructions (Zicsr)
-    "rv_zifencei",    # FENCE.I instruction (Zifencei)
+    "RV_ZIFENCEI",    # FENCE.I instruction (Zifencei)
     "RV_I",           # Base integer instructions
     "RV64_I",         # RV64 specific instructions (LD, SD, ADDIW, etc.)
     "RV_M",           # Multiplication extension
@@ -197,7 +197,7 @@ ALLOWED_EXT_XIANGSHAN = [
     "RV32_C",         # RV32 compressed subset (C.LW, C.SW, etc.)
     "RV64_C",         # RV64 compressed (C.LD, C.SD, etc.)
     # Bit Manipulation Extensions (Zba/Zbb/Zbc/Zbs)
-    "rv_zbs",         # Single-bit manipulation (BCLR, BEXT, BINV, BSET)
+    "RV_ZBS",         # Single-bit manipulation (BCLR, BEXT, BINV, BSET)
     # Cryptographic Extensions (Zbkb/Zbkc/Zbkx/Zkn/Zksed/Zksh)
     "RV_ZBKB",        # Bitmanip for cryptography
     "RV64_ZBKB",      # RV64 bitmanip for crypto
@@ -223,7 +223,7 @@ ALLOWED_EXT_XIANGSHAN = [
 #       For seed generation only - differential testing filters disabled.
 ALLOWED_EXT_ROCKET = [
     "RV_ZICSR",       # CSR instructions
-    "rv_zifencei",    # FENCE.I instruction
+    "RV_ZIFENCEI",    # FENCE.I instruction
     "RV_I",           # Base integer instructions
     "RV64_I",         # RV64 specific instructions (e.g., LD, SD, ADDIW)
     "RV_M",           # Multiplication extension
@@ -245,7 +245,7 @@ ALLOWED_EXT_ROCKET = [
 # Rocket RV32 mode (without 64-bit instructions)
 ALLOWED_EXT_ROCKET_RV32 = [
     "RV_ZICSR",
-    "rv_zifencei",
+    "RV_ZIFENCEI",
     "RV_I",
     "RV_M",
     "RV_A",

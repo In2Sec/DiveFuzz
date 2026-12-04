@@ -29,11 +29,11 @@ def compute_geometric_mean(numbers):
 
 
 def classify_instructions(instruction_freq):
-    # Create a new dictionary excluding the "rv_zifencei" extension
+    # Create a new dictionary excluding the illegal-instruction pseudo extension "ILL"
     classified_instructions = {
         ext: {'instructions': {instr: 0 for instr in instrs}, 'flag': False}
         for ext, instrs in INSTRUCTION_FORMATS.items()
-        if ext != 'ILL'  # Exclude "rv_zifencei"
+        if ext != 'ILL'
     }
 
     classified_instructions["Unknown"] = {'instructions': {}, 'flag': False}
