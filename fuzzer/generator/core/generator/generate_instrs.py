@@ -343,19 +343,16 @@ def generate_instructions(
                             f"[Seed {seed_times}] Legacy debug output enabled ({mode_str}): {debug_file}"
                         )
                 else:
-                    print(f"[Seed {seed_times}] Spike initialization failed")
-                    spike_session = None
-                    validator = None
-                    xor_cache = None
-                    encoder = None
-                    return 0, 0
+                    raise RuntimeError("Spike initialization failed")
             except Exception as e:
                 print(f"[Seed {seed_times}] Failed to initialize Spike session: {e}")
                 spike_session = None
                 validator = None
                 xor_cache = None
                 encoder = None
-                return 0, 0
+                # Raise instead of returning, so the caller does not count a
+                # seed that was never written as generated.
+                raise RuntimeError(f"Failed to initialize Spike session: {e}") from e
         else:
             # Non-eliminate mode: still create encoder for offset calculation
             try:

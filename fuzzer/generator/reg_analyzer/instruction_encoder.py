@@ -150,6 +150,12 @@ class InstructionEncoder:
             arg_lut_path = base_dir / "arg_lut.csv"
 
         # Load instruction dictionary
+        if not Path(instr_dict_path).is_file():
+            raise FileNotFoundError(
+                f"{instr_dict_path} not found. Generate it with: "
+                f"cd {Path(instr_dict_path).parent} && "
+                f"PYTHONPATH=src python -m riscv_opcodes -c 'rv*' 'unratified/rv*'"
+            )
         with open(instr_dict_path, 'r') as f:
             self.instr_dict: Dict = json.load(f)
 
