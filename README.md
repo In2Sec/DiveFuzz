@@ -52,7 +52,7 @@ apt-get install device-tree-compiler libboost-regex-dev libboost-system-dev
 Enter the submodule directory (`ref/riscv-isa-sim-adapter` and `ref/riscv-isa-sim`) to compile and install Spike.
 
 ```shell
-cd riscv-isa-sim-adapter # or cd riscv-isa-sim
+cd ref/riscv-isa-sim-adapter # or cd ref/riscv-isa-sim
 mkdir build
 cd build
 ../configure
@@ -77,6 +77,15 @@ cd ref/riscv-isa-sim-adapter/spike_engine
 make
 ```
 
+Finally, generate the instruction dictionary that the generator uses to encode instructions. Diversified generation (`dive_enable: true`) needs it:
+
+```shell
+# from the DiveFuzz root directory
+git submodule update --init fuzzer/generator/reg_analyzer/riscv-opcodes
+cd fuzzer/generator/reg_analyzer/riscv-opcodes
+PYTHONPATH=src python -m riscv_opcodes -c 'rv*' 'unratified/rv*'   # writes instr_dict.json
+```
+
 ## Environment Setup
 
 ### REF Configuration
@@ -85,7 +94,7 @@ To ensure that the system can locate the `spike` executable you just built, you 
 
 ```shell
 # make sure you are in the DiveFuzz root directory, then run:
-export PATH="$(pwd)/riscv-isa-sim-adapter/build:${PATH}"
+export PATH="$(pwd)/ref/riscv-isa-sim-adapter/build:${PATH}"
 ```
 
 **Important**: You need to re-run this command every time you open a new terminal session.
