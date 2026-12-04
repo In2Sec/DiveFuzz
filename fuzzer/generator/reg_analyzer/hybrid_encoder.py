@@ -105,7 +105,7 @@ class HybridEncoder:
         # Step 2: Compiler rollback
         try:
             self.stats['fallback_used'] += 1
-            result = self.compiler.compile_instruction(instruction)
+            result = self._compile_cached("single", instruction)
             return result
         except RuntimeError as compiler_error:
             # Both the encoder and the compiler failed, throwing a detailed error
@@ -114,6 +114,33 @@ class HybridEncoder:
                 f"Encoder error: {encoder_error}\n"
                 f"Compiler error: {compiler_error}"
             )
+
+    # Results of the compiler fallback, shared by all encoders in the process.
+    # Each miss runs the assembler and objcopy as subprocesses (several ms),
+    # and generation asks for the same text again and again: fence.i, which
+    # the fast encoder does not handle, is re-validated up to MAX_MUTATE_TIME
+    # times every time it is picked. The result depends only on the text and
+    # the compiler settings, which are part of the key. Failures are cached too.
+    _compile_cache: dict = {}
+    _COMPILE_CACHE_LIMIT = 100_000
+
+    def _compile_cached(self, kind: str, instruction: str):
+        key = (kind, self.compiler.as_cmd, self.compiler.objcopy_cmd,
+               self.compiler.default_march, instruction)
+        cache = HybridEncoder._compile_cache
+        if key not in cache:
+            if len(cache) >= HybridEncoder._COMPILE_CACHE_LIMIT:
+                cache.clear()
+            compile_fn = (self.compiler.compile_instruction if kind == "single"
+                          else self.compiler.compile_instruction_sequence)
+            try:
+                cache[key] = (True, compile_fn(instruction))
+            except RuntimeError as e:
+                cache[key] = (False, str(e))
+        ok, value = cache[key]
+        if not ok:
+            raise RuntimeError(value)
+        return value
 
     def encode_multiple(self, instructions: list[str]) -> list[int]:
         """
@@ -171,7 +198,7 @@ class HybridEncoder:
         # Step 2: Compiler fallback with sequence mode
         try:
             self.stats['fallback_used'] += 1
-            result = self.compiler.compile_instruction_sequence(instruction)
+            result = list(self._compile_cached("sequence", instruction))
             return result
         except RuntimeError as compiler_error:
             raise RuntimeError(
