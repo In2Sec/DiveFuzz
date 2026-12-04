@@ -92,6 +92,11 @@ class HybridEncoder:
         """
         self.stats['total_calls'] += 1
 
+        fast = self._encode_fast(instruction)
+        if fast is not None:
+            self.stats['encoder_success'] += 1
+            return fast
+
         # Step 1: Try the encoder
         encoder_error = None
         try:
@@ -142,6 +147,95 @@ class HybridEncoder:
             raise RuntimeError(value)
         return value
 
+    # ------------------------------------------------------------------
+    # Fast path for instructions the fast encoder always rejects
+    # ------------------------------------------------------------------
+    # The fast encoder knows no CSR names, expects csrrw/csrrs/csrrc operands
+    # in riscv-opcodes field order (rd, rs1, csr), and has no nop, fence.i or
+    # frrm/fsrm/frflags/fsflags. All of them used to go to the assembler
+    # (two subprocesses each). They are encoded here instead. The address of
+    # a CSR name is learned once from the assembler, so the accepted names
+    # stay exactly those of the toolchain; anything this path does not
+    # recognise exactly falls through to the old route.
+    # tests/test_zicsr_fast_path.py compares this path with the assembler.
+
+    _XREG = {f"x{i}": i for i in range(32)}
+    _XREG.update({name: i for i, name in enumerate(
+        ["zero", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "s0", "s1",
+         "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7",
+         "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11",
+         "t3", "t4", "t5", "t6"])})
+    _XREG["fp"] = 8
+
+    _CSR_FUNCT3 = {"csrrw": 1, "csrrs": 2, "csrrc": 3, "csrrwi": 5, "csrrsi": 6, "csrrci": 7}
+    # Pseudo-instruction -> (base instruction, CSR address)
+    _FP_CSR_PSEUDO = {
+        "frrm": ("csrrs", 0x002), "frflags": ("csrrs", 0x001),
+        "fsrm": ("csrrw", 0x002), "fsflags": ("csrrw", 0x001),
+    }
+    _FIXED = {"nop": 0x00000013, "fence.i": 0x0000100F}
+
+    # CSR name -> address (None if the assembler rejects the name), per process.
+    _csr_address_cache: dict = {}
+
+    def _xreg(self, operand: str) -> int:
+        return self._XREG[operand]  # KeyError for anything not spelled exactly
+
+    def _csr_address(self, name: str) -> Optional[int]:
+        if not re.fullmatch(r"[a-z][a-z0-9_.]*", name):
+            return None  # numbers and expressions keep their old route
+        key = (self.compiler.as_cmd, self.compiler.objcopy_cmd,
+               self.compiler.default_march, name)
+        cache = HybridEncoder._csr_address_cache
+        if key not in cache:
+            try:
+                cache[key] = self._compile_cached("single", f"csrrs zero, {name}, zero") >> 20
+            except RuntimeError:
+                cache[key] = None
+        return cache[key]
+
+    def _encode_fast(self, instruction: str) -> Optional[int]:
+        """Machine code for the instructions described above, or None."""
+        parts = instruction.strip().split(None, 1)
+        if not parts:
+            return None
+        op = parts[0]
+        ops = [o.strip() for o in parts[1].split(",")] if len(parts) > 1 else []
+        try:
+            if op in self._FIXED:
+                return self._FIXED[op] if not ops else None
+
+            if op in self._FP_CSR_PSEUDO:
+                base, csr = self._FP_CSR_PSEUDO[op]
+                if base == "csrrs" and len(ops) == 1:
+                    rd, src = self._xreg(ops[0]), 0
+                elif base == "csrrw" and len(ops) == 2:
+                    rd, src = self._xreg(ops[0]), self._xreg(ops[1])
+                elif base == "csrrw" and len(ops) == 1:
+                    rd, src = 0, self._xreg(ops[0])
+                else:
+                    return None
+                funct3 = self._CSR_FUNCT3[base]
+
+            elif op in self._CSR_FUNCT3 and len(ops) == 3:
+                rd = self._xreg(ops[0])
+                csr = self._csr_address(ops[1])
+                if csr is None:
+                    return None
+                if op.endswith("i"):
+                    if not re.fullmatch(r"[0-9]|[12][0-9]|3[01]", ops[2]):
+                        return None
+                    src = int(ops[2])
+                else:
+                    src = self._xreg(ops[2])
+                funct3 = self._CSR_FUNCT3[op]
+
+            else:
+                return None
+        except KeyError:
+            return None
+        return (csr << 20) | (src << 15) | (funct3 << 12) | (rd << 7) | 0x73
+
     def encode_multiple(self, instructions: list[str]) -> list[int]:
         """
         Batch encode multiple instructions
@@ -183,6 +277,11 @@ class HybridEncoder:
             RuntimeError: If both encoder and compiler fail
         """
         self.stats['total_calls'] += 1
+
+        fast = self._encode_fast(instruction)
+        if fast is not None:
+            self.stats['encoder_success'] += 1
+            return [(fast, 4)]
 
         # Step 1: Try fast encoder (only works for single real instructions)
         encoder_error = None

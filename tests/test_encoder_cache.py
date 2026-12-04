@@ -41,12 +41,12 @@ def encoder(monkeypatch):
 
 
 def test_repeated_instruction_is_compiled_once(encoder):
-    first = encoder.encode_sequence("fence.i")
+    first = encoder.encode_sequence("li a0, 0x12345678")
     first.append("caller may modify its copy")
-    assert encoder.encode_sequence("fence.i") == [(0x0000100F, 4)]
-    assert encoder.encode("fence.i") == 0x0000100F
-    assert encoder.encode("fence.i") == 0x0000100F
-    assert encoder.compiler.calls == [("sequence", "fence.i"), ("single", "fence.i")]
+    assert encoder.encode_sequence("li a0, 0x12345678") == [(0x0000100F, 4)]
+    assert encoder.encode("li a0, 0x12345678") == 0x0000100F
+    assert encoder.encode("li a0, 0x12345678") == 0x0000100F
+    assert encoder.compiler.calls == [("sequence", "li a0, 0x12345678"), ("single", "li a0, 0x12345678")]
 
 
 def test_failures_are_cached(encoder):
@@ -57,7 +57,7 @@ def test_failures_are_cached(encoder):
 
 
 def test_compiler_settings_are_part_of_the_key(encoder):
-    encoder.encode("fence.i")
+    encoder.encode("li a0, 0x12345678")
     encoder.compiler.default_march = "rv32gc"
-    encoder.encode("fence.i")
+    encoder.encode("li a0, 0x12345678")
     assert len(encoder.compiler.calls) == 2
