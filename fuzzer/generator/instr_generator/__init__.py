@@ -11,7 +11,6 @@
 # 
 # See the Mulan PSL v2 for more details.
 
-from .sets import *
 from .sorting import *
 from .variables import *
 from .formats import *

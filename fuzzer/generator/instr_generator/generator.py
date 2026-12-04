@@ -15,7 +15,7 @@ import re
 import random
 from .config import special_instr
 from .formats import INSTRUCTION_FORMATS
-from .sets import INSTRUCTION_SETS
+from .lookup import get_instruction_type
 from .variables import variable_range
 from .memory_manager import MemoryAccessManager
 from ..bug_filter import bug_filter
@@ -169,38 +169,9 @@ def normalize_operand_separators(instr):
     return instr
 
 
-# Extension of every instruction defined in INSTRUCTION_FORMATS (first definition
-# wins). ILL entries are raw encodings emitted as .4byte, not mnemonics.
-_FORMAT_EXT_BY_INSTR = {}
-for _ext, _instrs in INSTRUCTION_FORMATS.items():
-    if _ext == "ILL":
-        continue
-    for _instr in _instrs:
-        _FORMAT_EXT_BY_INSTR.setdefault(_instr, _ext)
-
-
-def get_instruction_type(instruction):
-    """
-    Return the extension of an instruction.
-
-    INSTRUCTION_SETS decides first, as before. When the extension it gives has
-    no format for the instruction (e.g. grev, listed under rv_zbpbo), or the
-    instruction is missing from INSTRUCTION_SETS (e.g. the .aq/.rl variants of
-    LR/SC/AMO), fall back to the extension that defines it in
-    INSTRUCTION_FORMATS. Otherwise format lookups and mutation find nothing.
-    """
-    first_match = None
-    for instr_type, instr_list in INSTRUCTION_SETS.items():
-        if instruction in instr_list:
-            if instruction in INSTRUCTION_FORMATS.get(instr_type.upper(), {}):
-                return instr_type
-            if first_match is None:
-                first_match = instr_type
-    return _FORMAT_EXT_BY_INSTR.get(instruction) or first_match or "Unknown"
-
 def get_instruction_format(instruction):
     instr_type = get_instruction_type(instruction)
-    return INSTRUCTION_FORMATS.get(instr_type.upper(), {}).get(instruction, {})
+    return INSTRUCTION_FORMATS.get(instr_type, {}).get(instruction, {})
 
 
 def _generate_memop_offset(instr_name, var, category):

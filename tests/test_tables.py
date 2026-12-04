@@ -24,6 +24,17 @@ def test_special_probabilities_name_known_extensions(profile):
     assert not missing, f"{profile}: no INSTRUCTION_FORMATS entry for {missing}"
 
 
+def test_no_instruction_is_defined_twice():
+    # get_instruction_type maps each mnemonic to the one extension defining it.
+    seen, twice = {}, []
+    for ext, instrs in INSTRUCTION_FORMATS.items():
+        for instr in instrs:
+            if instr in seen:
+                twice.append(f"{instr}: {seen[instr]} and {ext}")
+            seen[instr] = ext
+    assert not twice, "\n".join(twice)
+
+
 # Entries emitted as raw encodings rather than under their own mnemonic.
 RAW_ENCODED = {("ROCC", "cease")}
 

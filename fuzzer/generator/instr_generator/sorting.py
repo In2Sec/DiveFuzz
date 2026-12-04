@@ -12,13 +12,11 @@
 # See the Mulan PSL v2 for more details.
 
 from .formats import INSTRUCTION_FORMATS
+from .lookup import get_instruction_type
 from math import exp, log
 
-def find_instruction_extension(instruction):
-    for extension, instrs in INSTRUCTION_FORMATS.items():
-        if instruction in instrs:
-            return extension
-    return "Unknown"
+# Same lookup as get_instruction_type; kept under its old name for callers.
+find_instruction_extension = get_instruction_type
 
 def compute_geometric_mean(numbers):
     non_zero_numbers = [x for x in numbers if x > 0]
