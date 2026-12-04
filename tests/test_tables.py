@@ -1,0 +1,51 @@
+"""Consistency of the instruction tables, extension lists and probability tables."""
+
+import importlib
+
+import pytest
+
+from generator.instr_generator import get_instruction_format
+from generator.instr_generator.formats import INSTRUCTION_FORMATS
+
+ALLOWED = importlib.import_module("generator.asm_template_manager.ext_list.allowed_ext")
+SPECIAL = importlib.import_module("generator.asm_template_manager.ext_list.special_probabilities")
+
+
+@pytest.mark.parametrize("profile", sorted(ALLOWED.ALLOWED_EXT_PROFILES))
+def test_allowed_extensions_have_formats(profile):
+    # The generator indexes INSTRUCTION_FORMATS with these names as they are.
+    missing = [ext for ext in ALLOWED.ALLOWED_EXT_PROFILES[profile] if ext not in INSTRUCTION_FORMATS]
+    assert not missing, f"{profile}: no INSTRUCTION_FORMATS entry for {missing}"
+
+
+@pytest.mark.parametrize("profile", sorted(SPECIAL.SPECIAL_PROB_PROFILES))
+def test_special_probabilities_name_known_extensions(profile):
+    missing = [ext for ext in SPECIAL.SPECIAL_PROB_PROFILES[profile] if ext not in INSTRUCTION_FORMATS]
+    assert not missing, f"{profile}: no INSTRUCTION_FORMATS entry for {missing}"
+
+
+# Entries emitted as raw encodings rather than under their own mnemonic.
+RAW_ENCODED = {("ROCC", "cease")}
+
+
+def test_format_mnemonic_matches_key():
+    mismatched = [
+        f"{ext}: {instr!r} is emitted as {fmt['format']!r}"
+        for ext, instrs in INSTRUCTION_FORMATS.items()
+        if ext != "ILL"
+        for instr, fmt in instrs.items()
+        if (ext, instr) not in RAW_ENCODED and fmt.get("format", "").split()[:1] != [instr]
+    ]
+    assert not mismatched, "\n".join(mismatched)
+
+
+def test_every_instruction_resolves_to_a_format():
+    # ILL holds raw encodings emitted as .4byte, not mnemonics.
+    missing = [
+        (ext, instr)
+        for ext, instrs in INSTRUCTION_FORMATS.items()
+        if ext != "ILL"
+        for instr in instrs
+        if not get_instruction_format(instr)
+    ]
+    assert not missing, f"{len(missing)} instructions without a format, e.g. {missing[:10]}"
