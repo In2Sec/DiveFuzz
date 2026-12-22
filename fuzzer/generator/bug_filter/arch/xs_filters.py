@@ -915,6 +915,17 @@ def a2_sc_spurious_failure_filter(ctx):
 # =============================================================================
 
 
+# Access size in bytes of the scalar loads and stores. This has to be a table:
+# the prefixes "s" and "l" also match sub, sll, slt, sra, ..., whose second
+# source register is an operand and not an address.
+_ACCESS_SIZE = {
+    "lb": 1, "lbu": 1, "sb": 1,
+    "lh": 2, "lhu": 2, "sh": 2, "flh": 2, "fsh": 2,
+    "lw": 4, "lwu": 4, "sw": 4, "flw": 4, "fsw": 4, "lr.w": 4, "sc.w": 4,
+    "ld": 8, "sd": 8, "fld": 8, "fsd": 8, "lr.d": 8, "sc.d": 8,
+}
+
+
 # M-1: Misaligned load/store - Pre filter
 @pre_execution_filter(
     name="M-1_misaligned_access",
@@ -931,71 +942,23 @@ def m1_misaligned_filter(ctx):
     Condition: load/store address not naturally aligned
     Action: Reject
     """
-    opcode_lower = ctx.opcode.lower()
+    opcode = ctx.opcode.lower()
+    for ordering in (".aqrl", ".aq", ".rl"):
+        opcode = opcode.removesuffix(ordering)
 
-    # Check if this is a load or store instruction
-    is_load = any(opcode_lower.startswith(prefix) for prefix in ("l", "vl", "fl"))
-    is_store = any(opcode_lower.startswith(prefix) for prefix in ("s", "vs", "fs"))
-
-    if not (is_load or is_store):
+    access_size = _ACCESS_SIZE.get(opcode)
+    if access_size is None or not ctx.operands:
         return FilterResult.accept()
 
-    # Get access size from opcode
-    access_size = 0
-    opcode_base = opcode_lower.strip().rstrip(".s").rstrip(".d").rstrip(".q")
-
-    # Determine size by opcode suffix
-    if "d" in opcode_base:  # ld, sd, vld.v, vsd.v, etc.
-        access_size = 8
-    elif "w" in opcode_base or "wu" in opcode_base:  # lw, sw, lwu, vlw.v, vsw.v
-        access_size = 4
-    elif "h" in opcode_base:  # lh, sh, lhu
-        access_size = 2
-    elif "b" in opcode_base:  # lb, sb
-        access_size = 1
-    else:
-        # For vector loads/stores or others, assume word alignment
-        access_size = 4
-
-    if access_size == 0:
-        return FilterResult.accept()
-
-    # Parse address from operands
-    # For loads: operands[1] is address like "0(x2)" or "x1"
-    # For stores: operands[1] is value, operands[2] is address
-    if is_load and len(ctx.operands) >= 2:
-        addr_operand = ctx.operands[1]
-    elif is_store and len(ctx.operands) >= 3:
-        addr_operand = ctx.operands[2]
-    else:
-        return FilterResult.accept()
-
-    # Parse base register and offset
-    base_reg = None
-    offset = 0
-
-    # Handle formats: "0(x2)", "x1", "0x10(x2)", etc.
-    addr_str = addr_operand.strip()
-
-    # Extract offset and base register
-    if "(" in addr_str and ")" in addr_str:
-        # Format: offset(base)
-        offset_part, base_part = addr_str.split("(", 1)
-        base_part = base_part.rstrip(")")
-        offset = int(offset_part) if offset_part else 0
-        base_reg = ctx.parse_register_operand(base_part)
-    else:
-        # Just a register
-        base_reg = ctx.parse_register_operand(addr_str)
-
+    # The address is always the last operand: "lw rd, 0(rs1)", "sw rs2, 0(rs1)",
+    # "sc.w rd, rs2, (rs1)"
+    offset_part, _, base_part = ctx.operands[-1].strip().partition("(")
+    base_reg = ctx.parse_register_operand(base_part.rstrip(")"))
     if base_reg is None:
         return FilterResult.accept()
 
-    # Calculate effective address
-    base_addr = ctx.get_xpr(base_reg)
-    eff_addr = base_addr + offset
+    eff_addr = ctx.get_xpr(base_reg) + (int(offset_part, 0) if offset_part else 0)
 
-    # Check alignment
     if eff_addr % access_size != 0:
         return FilterResult.reject(
             f"M-1: Misaligned {access_size}-byte access at address 0x{eff_addr:x}"

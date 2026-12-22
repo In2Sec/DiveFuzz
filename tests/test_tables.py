@@ -19,6 +19,13 @@ def test_allowed_extensions_have_formats(profile):
     assert not missing, f"{profile}: no INSTRUCTION_FORMATS entry for {missing}"
 
 
+@pytest.mark.parametrize("profile", sorted(ALLOWED.ALLOWED_EXT_PROFILES))
+def test_f_comes_with_its_arithmetic(profile):
+    # RV_F only holds flw and fsw; fadd.s and the like are in RV_F_ZFINX.
+    allowed = ALLOWED.ALLOWED_EXT_PROFILES[profile]
+    assert ("RV_F" in allowed) == ("RV_F_ZFINX" in allowed)
+
+
 @pytest.mark.parametrize("profile", sorted(SPECIAL.SPECIAL_PROB_PROFILES))
 def test_special_probabilities_name_known_extensions(profile):
     missing = [ext for ext in SPECIAL.SPECIAL_PROB_PROFILES[profile] if ext not in INSTRUCTION_FORMATS]
@@ -57,8 +64,7 @@ def test_special_entries_outside_the_profile_are_zero(profile):
 
 @pytest.mark.parametrize("profile", sorted(ALLOWED.ALLOWED_EXT_PROFILES))
 def test_fence_i_is_not_overweighted(profile):
-    # fence.i writes no register, so with -e nearly every extra pick is
-    # rejected; see FENCE_I_PROB.
+    # It is the only instruction of its extension; see FENCE_I_PROB.
     weights = _weights(profile)
     if "RV_ZIFENCEI" in weights:
         share = weights["RV_ZIFENCEI"]

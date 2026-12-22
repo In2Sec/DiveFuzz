@@ -16,9 +16,14 @@ Simplified RISC-V Instruction Parser
 
 Parses RISC-V assembly instructions and extracts:
 - Opcode
-- Source register indices (for XOR computation before execution)
+- Source register indices (their values are read before execution)
 - Destination register indices (for bug filtering after execution)
 - Immediate values
+- Literal operands: immediates, load/store offsets, CSR names, rounding modes
+
+tests/test_operand_key.py checks the opcode table below against
+instr_generator/formats.py: an opcode missing here has no source registers, so
+the duplicate check would take all its instances for the same instruction.
 
 Design Philosophy:
 - Direct parsing: One function returns all needed information
@@ -58,6 +63,7 @@ class InstructionType(IntEnum):
     ATOMIC_AMO = 16      # Atomic Memory Operations: amo*.w/d rd, rs2, (rs1)
     FP_TO_INT = 17       # Float to Int conversion: rd (int), frs (float)
     INT_TO_FP = 18       # Int to Float conversion: frd (float), rs (int)
+    TRIPLE_RS = 19       # Instructions with three integer source registers
 
 
 class InstructionParser:
@@ -66,7 +72,7 @@ class InstructionParser:
     # Instruction groups classified by type
     _INSTRUCTION_GROUPS = {
         InstructionType.ZERO_RS: [
-            "frrm", "frflags"
+            "frrm", "frflags", "nop", "fence", "fence.i", "ecall", "ebreak"
         ],
 
         InstructionType.THREE_FRS: [
@@ -106,18 +112,23 @@ class InstructionParser:
             "rem", "remu", "mulh", "mulw", "divw", "divuw", "remw", "remuw", "ror", "rol", "andn", "orn", "xnor", "pack",
             "packh", "rorw", "rolw", "packw", "clmul", "clmulh", "xperm8", "xperm4", "aes64es", "aes64esm",
             "aes64ks2", "aes64ds", "aes64dsm", "bclr", "bext", "binv", "bset", "slo", "sro", "grev", "gorc", "shfl", "unshfl",
-            "sh1add", "sh2add", "sh3add", "min", "max", "maxu", "minu", "bcompress", "bdecompress", "bfp", "clmulr"
+            "sh1add", "sh2add", "sh3add", "min", "max", "maxu", "minu", "bcompress", "bdecompress", "bfp", "clmulr",
+            "packu", "xperm.n", "xperm.b", "xperm.h"
+        ],
+
+        InstructionType.TRIPLE_RS: [
+            "cmov", "cmix", "fsl", "fsr"
         ],
 
         InstructionType.SINGLE_RS_IMM: [
-            "addi", "slti", "sltiu", "xori", "ori", "andi", "slli", "srli", "srai", "slliw", "srliw", "sraiw",
+            "addi", "addiw", "slti", "sltiu", "xori", "ori", "andi", "slli", "srli", "srai", "slliw", "srliw", "sraiw",
             "c.addi", "c.andi", "c.addiw", "c.slli", "c.srli", "c.srai", "rori", "roriw", "aes64ks1i"
         ],
 
         InstructionType.SINGLE_RS: [
             "fsrm", "fsflags", "c.mv", "aes64im", "sha512sig0", "sha512sig1",
             "sha512sum0", "sha512sum1", "sha256sig0", "sha256sig1", "sha256sum0", "sha256sum1", "sext.b", "sext.h",
-            "ctz", "crc32.b", "crc32.h", "crc32.w", "crc32c.b", "crc32c.w", "cpop"
+            "clz", "ctz", "crc32.b", "crc32.h", "crc32.w", "crc32c.b", "crc32c.w", "cpop"
         ],
 
         InstructionType.SINGLE_CSR_RS: [
@@ -303,6 +314,27 @@ class InstructionParser:
         return opcode, source_indices, dest_indices, immediate
 
     @staticmethod
+    def literal_operands(instruction_str: str) -> Tuple[str, ...]:
+        """
+        Operands that are written in the instruction itself rather than held in
+        a register: immediates, load/store offsets, CSR names, rounding modes.
+
+        Examples:
+            "ld a0, -16(t6)"            → ("-16",)
+            "csrrwi a0, mscratch, 3"    → ("mscratch", "3")
+            "fadd.d fa0, fa1, fa2, dyn" → ("dyn",)
+            "add a0, a1, a2"            → ()
+        """
+        text = instruction_str.split(":", 1)[-1].strip()  # drop a label
+        operands = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+        literals = []
+        for operand in operands.split(","):
+            operand = operand.split("(")[0].strip()  # "-16(t6)" → "-16", "(t6)" → ""
+            if operand and InstructionParser.reg_name_to_index(operand) is None:
+                literals.append(operand)
+        return tuple(literals)
+
+    @staticmethod
     def _extract_registers(instr_type: InstructionType, operands: List[str]) -> Tuple[List[int], List[int]]:
         """
         Extract source and destination register indices based on instruction type
@@ -352,6 +384,12 @@ class InstructionParser:
                 return [to_idx(operands[1]), to_idx(operands[2])], [to_idx(operands[0])]
             return [], []
 
+        elif instr_type == InstructionType.TRIPLE_RS:
+            # rd, rs1, rs2, rs3 → sources=[rs1,rs2,rs3], dest=[rd]
+            if len(operands) >= 4:
+                return [to_idx(op) for op in operands[1:4]], [to_idx(operands[0])]
+            return [], []
+
         elif instr_type in [InstructionType.SINGLE_FRS, InstructionType.SINGLE_RS, InstructionType.SINGLE_RS_IMM]:
             # rd, rs1, [imm] → sources=[rs1], dest=[rd]
             if len(operands) >= 2:
@@ -380,7 +418,7 @@ class InstructionParser:
 
         elif instr_type == InstructionType.SINGLE_CSR_RS:
             # rd, csr, rs1 → sources=[rs1], dest=[rd]
-            # Note: CSR address is not included in source_regs (only used for encoding)
+            # Note: the CSR is not a register index; literal_operands() returns its name
             if len(operands) >= 3:
                 return [to_idx(operands[2])], [to_idx(operands[0])]
             return [], []

@@ -28,8 +28,8 @@ SPECIAL_PROB_CVA6 = {
     'RV_A': 0.0476, 'RV64_A': 0.0466,
     'RV_ZBKB': 0.0796, 'RV64_ZBKB': 0.0811, 'RV_ZBKC': 0.0284, 'RV_ZBKX': 0.0384,
     'RV64_ZK': 0.0466, 'RV_ZK': 0.0169,
-    'ROCC': 0.0042
-    # NOTE: RV_F_ZFINX excluded (conflicts with F/D extensions)
+    'ROCC': 0.0042,
+    'RV_F_ZFINX': 0.1016,  # single-precision arithmetic, same value as CVA6_CASCADE
     # NOTE: RV64_C and RV32_C_F not in ALLOWED_EXT_CVA6
 }
 
@@ -76,13 +76,11 @@ SPECIAL_PROB_RV32 = {
     'ILL':0.001
 }
 
-# fence.i is the only RV_ZIFENCEI instruction and changes no register, so with
-# elimination (-e) nearly every pick after the first is rejected as a duplicate
-# write-back: on XiangShan, with RV_ZIFENCEI weighted like every other extension,
-# it took 24% of all validation attempts for one accepted fence.i per seed.
-# Without -e it made up 5-14% of the instructions. Give it the weight already
-# used in the CVA6 tables (about one instruction's share) in every profile that
-# had no weight for it; the other extensions share the rest as before.
+# fence.i is the only RV_ZIFENCEI instruction: weighted like every other
+# extension it made up 5-14% of the instructions of a seed. Give it the weight
+# already used in the CVA6 tables (about one instruction's share) in every
+# profile that had no weight for it; the other extensions share the rest as
+# before.
 FENCE_I_PROB = 0.0042
 
 

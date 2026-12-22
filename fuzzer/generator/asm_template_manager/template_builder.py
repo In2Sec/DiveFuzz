@@ -25,31 +25,25 @@ import random
 # ==============================================================================
 
 
-def _init_random_mem_region(p: AsmProgram, total_bytes: int = 8192, random_bytes: int = 1024) -> AsmProgram:
+# Generated loads and stores address imm12(t6) with t6 = mem_region + 4096 (see
+# MemoryAccessManager), so they only reach this part of the 8 KB region.
+_MEM_REGION_BYTES = 8192
+_MEM_WINDOW = (4096 - 2048, 4096 + 2048)
+
+
+def _init_random_mem_region(p: AsmProgram) -> AsmProgram:
     """
     Initialize memory region with random data for fuzzing diversity.
 
-    Args:
-        p: AsmProgram to add data to
-        total_bytes: Total size of memory region (default 8192 = 8KB)
-        random_bytes: Number of bytes to randomize (default 1024 = 1KB)
-                     The rest will be zero-initialized for efficiency.
-
-    The random portion provides diversity for Load/Store operations,
-    while the zero portion keeps file size manageable.
+    The part that generated loads and stores can reach is random. The rest is
+    zero-initialized, which keeps the file size manageable.
     """
-    # Generate random 32-bit words for the random portion
-    random_words = random_bytes // 4  # 4 bytes per word
-    for i in range(0, random_words, 8):
-        # Generate 8 words at a time for more compact output
-        batch_size = min(8, random_words - i)
-        words = [f"0x{random.getrandbits(32):08x}" for _ in range(batch_size)]
-        p.data_word(*words)
-
-    # Fill remaining with zeros
-    remaining_bytes = total_bytes - random_bytes
-    if remaining_bytes > 0:
-        p.data_zero(remaining_bytes)
+    start, end = _MEM_WINDOW
+    p.data_zero(start)
+    # 8 words at a time for more compact output
+    for _ in range(start, end, 32):
+        p.data_word(*[f"0x{random.getrandbits(32):08x}" for _ in range(8)])
+    p.data_zero(_MEM_REGION_BYTES - end)
 
     return p
 
@@ -63,7 +57,7 @@ def _xs_text_startup(p: AsmProgram) -> AsmProgram:
     [XiangShan ] Build the startup sequence in .text (_start and early jumps):
     - Read mhartid/core ID
     - Jump to h0_start via jalr
-    - Set MISA, kernel stack pointer, trap vector MTVEC/STVEC, initial MEPC
+    - Set MISA, kernel stack pointer, trap vector MTVEC/STVEC, VSSTATUS, initial MEPC
     """
     p.globl(LBL_START).section(".text")
 
@@ -78,6 +72,15 @@ def _xs_text_startup(p: AsmProgram) -> AsmProgram:
     p.csrw(CSR.MTVEC, "x13", comment="MTVEC")
     p.la("x13", LBL_OTHER_EXP_S)
     p.csrw(CSR.STVEC, "x13", comment="STVEC")
+
+    # VS and VU mode check FS and VS in vsstatus as well as in mstatus. They are
+    # Off after reset, so all floating-point and vector instructions would trap
+    # there. Never Off, as in random_mstatus_rv64_h(). This has to stay between
+    # the trap vector and the mepc setup: a hart without H traps on the write,
+    # and the handler that skips it overwrites mepc.
+    vsstatus = (2 << 32) | (random.randint(1, 3) << 13) | (random.randint(1, 3) << 9)
+    p.li("x13", f"0x{vsstatus:016x}")
+    p.csrw(CSR.VSSTATUS, "x13", comment="VSSTATUS")
 
     p.label(LBL_MEPC_SETUP)
     p.la("x13", LBL_INIT)

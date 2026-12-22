@@ -12,15 +12,15 @@
 # See the Mulan PSL v2 for more details.
 
 """
-StatefulXORCache - Context-aware XOR deduplicator
+StatefulXORCache - Context-aware deduplicator
 
-Extends XORCache with execution context awareness to prevent hash collisions
-caused by XOR's commutativity when different contexts produce same XOR values.
+Extends XORCache with execution context awareness: the same operands in a
+different context (rounding mode, privilege mode, ...) are not a duplicate.
 
 Design:
     - Bloom Filter: Inherited from XORCache
     - Context extraction: Query SpikeSession for relevant state
-    - Structured combination: (operand_hash << 32) | context_hash using OR
+    - Combination: both the operand key and the context hash enter with all 64 bits
     - Backward compatible: Falls back to XORCache behavior when context not needed
 """
 
@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 from .xor_cache import (
     XORCache,
     _fnv1a_hash,
+    _HASH_MUL_1,
     _MASK_64,
 )
 from ..asm_template_manager.riscv_asm_syntex.csr import CSR
@@ -243,7 +244,9 @@ class StatefulXORCache(XORCache):
         return extract_context(ctx, spike_session)
 
     def compute_combined_hash(self, xor_value: int, context_hash: int) -> int:
-        return ((xor_value & 0xFFFFFFFF) << 32) | (context_hash & 0xFFFFFFFF)
+        # Multiplying by an odd number and XOR are both reversible, so different
+        # keys stay different in one context, and one key differs per context.
+        return ((xor_value * _HASH_MUL_1) & _MASK_64) ^ context_hash
 
     def check_and_add_stateful(
         self,

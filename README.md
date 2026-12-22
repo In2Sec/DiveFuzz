@@ -207,7 +207,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The tests check the instruction tables, mutate every instruction once, and generate, mutate and assemble seeds for each template. Assembly needs `riscv64-unknown-elf-as` on `PATH` (or `RISCV_AS=/path/to/as`); without it those checks are skipped. The diversified-generation test runs only when the Spike engine, `instr_dict.json`, `dtc` and the RISC-V binutils are all available. CI runs the same tests on every push.
+The tests check the instruction tables, the duplicate check behind `-e` and the state the templates set up, mutate every instruction once, and generate, mutate and assemble seeds for each template. Assembly needs `riscv64-unknown-elf-as` on `PATH` (or `RISCV_AS=/path/to/as`); without it those checks are skipped. The diversified-generation test runs only when the Spike engine, `instr_dict.json`, `dtc` and the RISC-V binutils are all available. CI runs the same tests on every push.
 
 
 ## Affiliation

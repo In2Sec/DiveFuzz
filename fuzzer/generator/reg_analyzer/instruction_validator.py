@@ -69,7 +69,7 @@ try:
     from .hybrid_encoder import HybridEncoder
     from .instruction_parser import InstructionParser
     from .spike_session import SpikeSession
-    from .xor_cache import XORCache, compute_xor
+    from .xor_cache import XORCache, operand_key
     from .spike_debug_logger import SpikeDebugLogger
     from .stateful_xor_cache import StatefulXORCache, InstructionContext
     from ..bug_filter import bug_filter
@@ -88,7 +88,7 @@ except ImportError:
     from hybrid_encoder import HybridEncoder
     from instruction_parser import InstructionParser
     from spike_session import SpikeSession
-    from xor_cache import XORCache, compute_xor
+    from xor_cache import XORCache, operand_key
     from spike_debug_logger import SpikeDebugLogger
     from stateful_xor_cache import StatefulXORCache, InstructionContext
     from bug_filter import bug_filter
@@ -103,7 +103,7 @@ class InstructionValidator:
     Instruction validator with precision filtering (v5.0).
 
     Integrates:
-    - XOR computation and uniqueness check via XORCache
+    - Uniqueness check of the instruction's inputs via XORCache
     - Legacy bug filtering via bug_filter (backward compatible)
     - Precision filtering via FilterRegistry (two-phase)
     - Spike execution with checkpoint protection
@@ -165,31 +165,54 @@ class InstructionValidator:
             return self.spike_session.get_xpr(reg_idx)
         return self.spike_session.get_fpr(reg_idx - FPR_OFFSET)
 
-    def _check_xor_unique(
-        self, opcode: str, source_values: List[int]
-    ) -> Tuple[int, bool]:
+    def _read_state_operand(self, instruction_seq: List[Tuple[int, int]]) -> List[int]:
         """
-        Compute XOR and check uniqueness.
+        Read the operand an instruction takes from outside the register files:
+        the content of the CSR it accesses or of the memory it loads.
 
         Returns:
-            Tuple of (xor_value, is_unique)
+            List with that value, empty for all other instructions
         """
-        xor_value = compute_xor(source_values)
+        if len(instruction_seq) != 1:
+            return []
+        code = instruction_seq[0][0]
+        major, funct3 = code & 0x7F, (code >> 12) & 0x7
 
+        if major == 0x73 and funct3 & 0x3:  # csrrw, csrrs, csrrc and the immediate forms
+            return [self.spike_session.get_csr(code >> 20)]
+
+        if major in (0x03, 0x07, 0x2F):  # load, floating-point load, LR/SC/AMO
+            offset = 0
+            if major != 0x2F:
+                offset = (code >> 20) - ((code >> 31) << 12)  # sign-extended imm[11:0]
+            address = self.spike_session.get_xpr((code >> 15) & 0x1F) + offset
+            data = self.spike_session.read_memory(
+                address & 0xFFFFFFFFFFFFFFFF, 1 << (funct3 & 0x3)
+            )
+            return [int.from_bytes(data, "little")]
+
+        return []
+
+    def _check_xor_unique(self, opcode: str, xor_value: int) -> bool:
+        """
+        Check that these inputs are new for this opcode, and remember them.
+
+        Args:
+            opcode: Instruction opcode
+            xor_value: Key of the instruction's inputs (operand_key)
+        """
         if self.xor_cache is None:
-            return xor_value, True
+            return True
 
         if (
             self.use_stateful_cache
             and isinstance(self.xor_cache, StatefulXORCache)
             and self.spike_session is not None
         ):
-            is_unique = self.xor_cache.check_and_add_stateful(
+            return self.xor_cache.check_and_add_stateful(
                 opcode, xor_value, self.spike_session
             )
-        else:
-            is_unique = self.xor_cache.check_and_add(opcode, xor_value)
-        return xor_value, is_unique
+        return self.xor_cache.check_and_add(opcode, xor_value)
 
     def _check_bug_legacy(self, opcode: str, source_values: List[int]) -> Optional[str]:
         """Check if instruction triggers a known bug (legacy filter)."""
@@ -233,7 +256,9 @@ class InstructionValidator:
             s_post=s_post,
         )
 
-    def validate_instruction(self, instruction: str) -> Tuple[bool, int]:
+    def validate_instruction(
+        self, instruction: str, allow_duplicate: bool = False
+    ) -> Tuple[bool, int]:
         """
         Validate and execute instruction.
 
@@ -241,7 +266,7 @@ class InstructionValidator:
         1. Encode instruction to machine code
         2. Parse to extract registers
         3. Read source values
-        4. Check XOR uniqueness
+        4. Check that the inputs are new for this opcode
         5. Check legacy bug filter
         6. Check pre-execution precision filters
         7. Set checkpoint
@@ -251,6 +276,8 @@ class InstructionValidator:
 
         Args:
             instruction: Assembly instruction string
+            allow_duplicate: Accept inputs that were seen before; the bug
+                filters still apply
 
         Returns:
             Tuple of (is_valid, actual_bytes)
@@ -265,11 +292,14 @@ class InstructionValidator:
         actual_bytes = sum(size for _, size in instruction_seq)
 
         source_values = [self._read_register(r) for r in source_regs]
+        xor_value = operand_key(
+            self.parser.literal_operands(instruction),
+            source_values + self._read_state_operand(instruction_seq),
+        )
         if immediate is not None:
             source_values.append(immediate)
 
-        xor_value, is_unique = self._check_xor_unique(opcode, source_values)
-        if not is_unique:
+        if not self._check_xor_unique(opcode, xor_value) and not allow_duplicate:
             return False, 0
 
         if self.bug_filter_enable:

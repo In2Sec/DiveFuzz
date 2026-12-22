@@ -275,7 +275,8 @@ def generate_instructions(
             try:
                 # Generate NOP ELF template
                 # Note: generate_nop_elf internally adds NOP_REDUNDANCY extra NOPs
-                elf_path = f"/dev/shm/template_{seed_times}_{instr_number}.elf"
+                # The process ID keeps generators that run at the same time apart
+                elf_path = f"/dev/shm/template_{os.getpid()}_{seed_times}_{instr_number}.elf"
                 elf_path = generate_nop_elf(template, instr_number, elf_path)
 
                 # Create SpikeSession with total instruction capacity (including redundancy)
@@ -776,6 +777,13 @@ def generate_instructions(
                     if eliminate_enable and extension != "RV_V":
                         # Use checkpoint-based validation with decoupled XOR and bug filtering
                         if validator is not None:
+                            # Elimination varies the operands; which instructions a seed
+                            # contains is up to the extension weights. So an instruction
+                            # without operands (fence, ecall) is not checked for duplicates,
+                            # and the last attempt may repeat known inputs. Otherwise
+                            # instructions with few possible inputs (frrm, lr.w) would
+                            # vanish from all seeds after the first ones.
+                            has_operands = "{" in instrs_complete[instr]["format"]
                             mutate_time = 0
                             instr_actual_bytes = (
                                 4  # Default for single 4-byte instruction
@@ -813,7 +821,11 @@ def generate_instructions(
                                 # Returns (is_valid, actual_bytes) where actual_bytes
                                 # reflects pseudo-instruction expansion in bytes
                                 is_valid, instr_actual_bytes = (
-                                    validator.validate_instruction(complete_instr)
+                                    validator.validate_instruction(
+                                        complete_instr,
+                                        allow_duplicate=not has_operands
+                                        or mutate_time == MAX_MUTATE_TIME - 1,
+                                    )
                                 )
                                 if is_valid:
                                     break

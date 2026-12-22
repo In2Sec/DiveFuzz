@@ -9,8 +9,6 @@ these forms, the fast path must handle it too (otherwise nothing is gained).
 """
 
 import inspect
-import shutil
-from pathlib import Path
 
 import pytest
 
@@ -21,17 +19,6 @@ from generator.reg_analyzer.riscv_compiler import RiscvCompiler
 DEFAULT_MARCH = inspect.signature(HybridEncoder.__init__).parameters["march"].default
 REGS = ["zero", "ra", "sp", "fp", "s0", "a0", "t6", "x0", "x5", "x31"]
 BOGUS_CSRS = ["notacsr", "x5", "csr_does_not_exist"]
-
-
-@pytest.fixture(scope="module")
-def tools(assembler):
-    if not assembler:
-        pytest.skip("needs riscv64-unknown-elf-as")
-    objcopy = Path(assembler).with_name(Path(assembler).name.replace("-as", "-objcopy"))
-    objcopy = str(objcopy) if objcopy.exists() else shutil.which("riscv64-unknown-elf-objcopy")
-    if not objcopy:
-        pytest.skip("needs riscv64-unknown-elf-objcopy")
-    return assembler, objcopy
 
 
 @pytest.fixture

@@ -10,6 +10,8 @@ REPO = Path(__file__).resolve().parents[1]
 FUZZER = REPO / "fuzzer"
 sys.path.insert(0, str(FUZZER))
 
+TEMPLATES = ["xiangshan", "nutshell", "rocket", "cva6", "boom"]
+
 # The -march that fuzzer/utils/elf_to_img.py uses for RV64 seeds.
 MARCH = "rv64gcv_zicsr_zifencei_zfh_zba_zbb_zbkc_zbc_zbkb_zbs_zmmul_zknh_zkne_zknd_zbkx_zfhmin"
 
@@ -26,6 +28,18 @@ def assembler():
     if not path and os.environ.get("CI"):
         pytest.fail("riscv64-unknown-elf-as is required on CI")
     return path
+
+
+@pytest.fixture(scope="session")
+def tools(assembler):
+    """Paths of the assembler and objcopy, the two programs RiscvCompiler runs."""
+    if not assembler:
+        pytest.skip("needs riscv64-unknown-elf-as")
+    objcopy = Path(assembler).with_name(Path(assembler).name.replace("-as", "-objcopy"))
+    objcopy = str(objcopy) if objcopy.exists() else shutil.which("riscv64-unknown-elf-objcopy")
+    if not objcopy:
+        pytest.skip("needs riscv64-unknown-elf-objcopy")
+    return assembler, objcopy
 
 
 def assemble(assembler, source):

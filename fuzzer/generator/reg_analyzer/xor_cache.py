@@ -15,7 +15,8 @@
 XORCache - Multi-process shared deduplicator based on Bloom Filter
 
 Core functionality:
-    Efficiently detect duplicate (opcode, xor_value) combinations
+    Efficiently detect duplicate (opcode, key) combinations, where the key
+    stands for the inputs of an instruction (see operand_key)
 
 Design features:
     1. Bloom Filter: Multiple hash functions, space-efficient
@@ -31,7 +32,7 @@ Usage example:
 
     # Worker process
     cache = XORCache.from_worker_state(state)
-    if cache.check_and_add("add", xor_value):
+    if cache.check_and_add("add", operand_key((), source_values)):
         # New combination, accept
     else:
         # Possible duplicate, regenerate
@@ -40,10 +41,11 @@ Usage example:
     cache.cleanup()
 """
 
+import hashlib
 import math
 import os
 from multiprocessing import shared_memory
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, Iterable
 
 # =============================================================================
 # Constants
@@ -69,6 +71,11 @@ _MIN_SIZE_BITS: int = 64 * 1024 * 8       # 64 KB
 _MAX_SIZE_BITS: int = 16 * 1024 * 1024 * 8  # 16 MB
 _CHUNK_SIZE: int = 1024 * 1024  # 1 MB chunked zeroing
 
+# First bytes of a saved filter. Change them whenever operand_key or the way it
+# is combined with the context changes: bits set for old keys mean nothing for
+# new ones and would only make new instructions look like duplicates.
+_FILE_MAGIC: bytes = b"DFBLOOM2"
+
 
 # =============================================================================
 # Helper functions
@@ -83,23 +90,27 @@ def _fnv1a_hash(s: str) -> int:
     return h
 
 
-def compute_xor(values: list) -> int:
+def operand_key(literals: Iterable[str], values: Iterable[int]) -> int:
     """
-    Compute shifted XOR value of register values
+    64-bit key for the inputs of one instruction
 
-    Each value is shifted by its index position then XORed,
-    ensuring different orders produce different results
+    Two instructions with the same opcode get the same key only if every input
+    is the same. The key has to be a hash of all of them: XORing the values
+    maps different operands to one key (2 and 0, 0 and 1), and leaving out an
+    input makes instructions that differ only there look like duplicates.
+
+    Python's hash() is no option, because its result changes from process to
+    process while the Bloom Filter is shared by the workers and kept on disk.
 
     Args:
-        values: List of register values
+        literals: Operands in the instruction text (immediate, offset, CSR name, ...)
+        values: Values the instruction reads (registers, CSR, memory), in operand order
 
     Returns:
-        Shifted XOR result
+        64-bit integer
     """
-    result = 0
-    for i, value in enumerate(values):
-        result ^= (value << i)
-    return result & 0xFFFFFFFFFFFFFFFF
+    data = repr((tuple(literals), tuple(values))).encode()
+    return int.from_bytes(hashlib.blake2b(data, digest_size=8).digest(), "little")
 
 
 # =============================================================================
@@ -115,9 +126,9 @@ class XORCache:
     - False negatives: Never occur (judged unique is definitely unique) → Guarantees diversity
 
     Deduplication granularity:
-    - Each (opcode, xor_value) combination is independently checked
+    - Each (opcode, key) combination is independently checked
     - Different opcodes are naturally non-duplicate: add:100 and sub:100 both accepted
-    - Same opcode checks xor_value: add:100 and add:100 judged as duplicate
+    - Same opcode checks the key: add:100 and add:100 judged as duplicate
     """
 
     def __init__(
@@ -208,7 +219,7 @@ class XORCache:
 
         Args:
             opcode: Instruction opcode (e.g. "add", "sub")
-            xor_value: Shifted XOR value of source operands
+            xor_value: Key of the instruction's inputs (operand_key)
 
         Returns:
             True: New combination, added
@@ -299,6 +310,7 @@ class XORCache:
                                  self._size_bits,
                                  self._size_bytes,
                                  self._num_hashes)
+            f.write(_FILE_MAGIC)
             f.write(header)
             # Write bitmap data
             f.write(bytes(self._buffer))
@@ -311,6 +323,7 @@ class XORCache:
         - Overwrites current bitmap data
         - Requires file size to match current instance size
         - Raises ValueError if size mismatch
+        - Ignores a file whose keys were computed by an older version
 
         Args:
             filepath: File path
@@ -323,6 +336,9 @@ class XORCache:
 
         with open(filepath, 'rb') as f:
             import struct
+            if f.read(len(_FILE_MAGIC)) != _FILE_MAGIC:
+                print(f"# {filepath} comes from a version with other keys, starting with an empty XOR cache")
+                return
             header = f.read(16)
             size_bits, size_bytes, num_hashes = struct.unpack('<QII', header)
 

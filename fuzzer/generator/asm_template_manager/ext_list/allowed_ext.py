@@ -11,6 +11,11 @@
 # 
 # See the Mulan PSL v2 for more details.
 
+# RV_F_ZFINX is the riscv-opcodes name of the instructions that F and Zfinx
+# share: all single-precision arithmetic. INSTRUCTION_FORMATS writes them with
+# f registers, so they are plain F instructions here, and RV_F alone only has
+# flw and fsw. A profile with RV_F needs RV_F_ZFINX as well.
+
 # ========= 1) CVA6 =========
 ALLOWED_EXT_CVA6 = [
     "RV_ZICSR", \
@@ -36,7 +41,7 @@ ALLOWED_EXT_CVA6 = [
     "RV64_ZK", \
     "RV_ZK", \
     "ROCC", \
-    # "RV_F_ZFINX" # Zfinx/Zdinx/Zhinx{min} extensions conflict with 'F/D/Q/Zfh{min}' extensions
+    "RV_F_ZFINX", \
 ]
 
 # ========= 2) CASCADE =========
@@ -103,6 +108,7 @@ ALLOWED_EXT_BASE = [
     "RV64_I", \
     "RV_I", \
     "RV_F", \
+    "RV_F_ZFINX", \
     "RV_D", \
     "RV64_F", \
     "RV64_D", \
@@ -154,7 +160,8 @@ ALLOWED_EXT_BOOM = [
     "RV64_M",         # RV64 multiplication (e.g., MULW, DIVW)
     # "RV_A",           # Atomic extension
     # "RV64_A",         # RV64 atomic (e.g., LR.D, SC.D)
-    "RV_F",           # Single-precision floating-point
+    "RV_F",           # Single-precision load/store (FLW, FSW)
+    "RV_F_ZFINX",     # Single-precision arithmetic (FADD.S, FDIV.S, FMV.W.X, etc.)
     "RV64_F",         # RV64 FP (e.g., FCVT.L.S)
     "RV_D",           # Double-precision floating-point
     "RV64_D",         # RV64 double (e.g., FCVT.L.D)
@@ -185,7 +192,8 @@ ALLOWED_EXT_XIANGSHAN = [
     "RV64_M",         # RV64 multiplication (MULW, DIVW, etc.)
     # "RV_A",           # Atomic extension
     # "RV64_A",         # RV64 atomic (LR.D, SC.D, AMO*.D)
-    "RV_F",           # Single-precision floating-point
+    "RV_F",           # Single-precision load/store (FLW, FSW)
+    "RV_F_ZFINX",     # Single-precision arithmetic (FADD.S, FDIV.S, FMV.W.X, etc.)
     "RV64_F",         # RV64 FP (FCVT.L.S, etc.)
     "RV_D",           # Double-precision floating-point
     "RV64_D",         # RV64 double (FCVT.L.D, etc.)
@@ -227,7 +235,8 @@ ALLOWED_EXT_ROCKET = [
     "RV64_M",         # RV64 multiplication (e.g., MULW, DIVW)
     "RV_A",           # Atomic extension - ENABLED for seed generation
     "RV64_A",         # RV64 atomic (e.g., LR.D, SC.D) - ENABLED
-    "RV_F",           # Single-precision floating-point
+    "RV_F",           # Single-precision load/store (FLW, FSW)
+    "RV_F_ZFINX",     # Single-precision arithmetic (FADD.S, FDIV.S, FMV.W.X, etc.)
     "RV64_F",         # RV64 FP (e.g., FCVT.L.S)
     "RV_D",           # Double-precision floating-point
     "RV64_D",         # RV64 double (e.g., FCVT.L.D)
@@ -247,6 +256,7 @@ ALLOWED_EXT_ROCKET_RV32 = [
     "RV_M",
     "RV_A",
     "RV_F",
+    "RV_F_ZFINX",
     "RV_D",
     "RV_C",
     "RV32_C",
