@@ -16,6 +16,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed, TimeoutError
 from tqdm import tqdm
 from .generate_instrs import generate_instructions
 from ...asm_template_manager.riscv_asm_syntex import ArchConfig
+from ...dive import BehaviorCounts
 from ...reg_analyzer.stateful_xor_cache import StatefulXORCache
 
 
@@ -40,13 +41,14 @@ def generate_instructions_parallel(
     Each process creates its own template instance with random type and values,
     ensuring each seed gets independent random content.
 
-    Uses shared memory XORCache for cross-process duplicate elimination with
-    Bloom Filter.
+    With eliminate_enable, all processes share the XORCache of the duplicate
+    check (a Bloom Filter) and the BehaviorCounts that the selection of
+    instructions goes by. Both are kept in shared memory and saved in out_dir.
 
     Args:
         instr_number: Number of instructions per seed
         seed_times: Number of seeds to generate
-        eliminate_enable: Enable conflict elimination via Spike
+        eliminate_enable: Diversified generation (-e), see dive/session.py
         is_rv32: Use RV32 architecture
         max_workers: Maximum number of parallel processes
         arch: Architecture configuration for template creation
@@ -78,6 +80,9 @@ def generate_instructions_parallel(
     xor_cache = None
     xor_cache_state = None
     cache_file = os.path.join(out_dir, "xor_cache.bloom")
+    behavior_counts = None
+    behavior_counts_state = None
+    counts_file = os.path.join(out_dir, "behaviors.counts")
 
     if eliminate_enable:
         # Ensure output directory exists
@@ -113,6 +118,11 @@ def generate_instructions_parallel(
 
         xor_cache_state = xor_cache.get_state_for_worker()
 
+        behavior_counts = BehaviorCounts.create()
+        if os.path.exists(counts_file):
+            behavior_counts.load(counts_file)
+        behavior_counts_state = behavior_counts.get_state_for_worker()
+
     # Ensure xor_cache_state is a dict when passed to worker functions
     xor_cache_state = xor_cache_state or {}
 
@@ -145,6 +155,7 @@ def generate_instructions_parallel(
                         debug_config,
                         bug_filter_enable,
                         jump_enable,
+                        behavior_counts_state,
                     )
                     futures[future] = seed_idx
 
@@ -190,3 +201,9 @@ def generate_instructions_parallel(
             except Exception:
                 pass
             xor_cache.cleanup()
+        if behavior_counts is not None:
+            try:
+                behavior_counts.save(counts_file)
+            except OSError as e:
+                print(f"# Failed to save the behavior counts: {e}")
+            behavior_counts.close()

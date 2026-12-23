@@ -38,6 +38,7 @@ from ...reg_analyzer.spike_session import SpikeSession, SPIKE_ENGINE_AVAILABLE
 from ...reg_analyzer.instruction_validator import InstructionValidator
 from ...config.config_manager import MAX_MUTATE_TIME
 from ...bug_filter import bug_filter
+from ...dive import is_state_change, spike_isa
 
 
 # Initial mutation, search within the current extension set.
@@ -66,7 +67,11 @@ def process_content(
         arch: Architecture configuration for template creation
     """
     # Create fresh template instance for this mutated file with random type and values
-    template = create_template_instance(arch, template_type)
+    # A seed that changes the machine state needs the trap handlers of -e
+    lines = file_content.split("\n")
+    mutable_lines = [line for line in lines if not is_state_change(line)]
+    dive = len(mutable_lines) < len(lines)
+    template = create_template_instance(arch, template_type, dive=dive)
 
     # Initialize Spike session for eliminate mode (similar to generate_instructions)
     spike_session = None
@@ -96,7 +101,8 @@ def process_content(
                 elf_path = tmp.name
             elf_path = generate_nop_elf(template, instr_count, elf_path)
 
-            spike_session = SpikeSession(elf_path, template.isa, instr_count)
+            isa = spike_isa(template.isa, template_type) if dive else template.isa
+            spike_session = SpikeSession(elf_path, isa, instr_count)
 
             if spike_session.initialize():
                 # Create local stateful XOR cache for mutation (context-aware deduplication)
@@ -123,7 +129,7 @@ def process_content(
             validator = None
             xor_cache = None
 
-    instruction_freq = count_instructions({file_path: file_content})
+    instruction_freq = count_instructions({file_path: "\n".join(mutable_lines)})
     (
         increase_queue,
         decrease_queue,
@@ -150,10 +156,13 @@ def process_content(
                 )
                 instr_probabilities[instr] = prob
     # Instructions in the mutated file
-    for line in file_content.split("\n"):
+    for line in lines:
         line_parts = line.split()
         if not line_parts:
             updated_content.append(line)
+            continue
+        if is_state_change(line):
+            updated_content.append(line)  # these sequences only work as a whole
             continue
         # Check whether the line contains a section description (i.e., whether it contains a colon)
         if ":" in line_parts[0]:

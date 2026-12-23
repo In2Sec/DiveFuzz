@@ -148,15 +148,16 @@ class HybridEncoder:
         return value
 
     # ------------------------------------------------------------------
-    # Fast path for instructions the fast encoder always rejects
+    # Fast path for instructions the fast encoder rejects or gets wrong
     # ------------------------------------------------------------------
-    # The fast encoder knows no CSR names, expects csrrw/csrrs/csrrc operands
-    # in riscv-opcodes field order (rd, rs1, csr), and has no nop, fence.i or
-    # frrm/fsrm/frflags/fsflags. All of them used to go to the assembler
-    # (two subprocesses each). They are encoded here instead. The address of
-    # a CSR name is learned once from the assembler, so the accepted names
-    # stay exactly those of the toolchain; anything this path does not
-    # recognise exactly falls through to the old route.
+    # The fast encoder knows no CSR names, expects the operands of csrrw/csrrs/
+    # csrrc and vsetvl in riscv-opcodes field order (rd, rs1, csr; rs2, rs1, rd),
+    # and has no nop, fence.i, frrm/fsrm/frflags/fsflags or .4byte. All of them
+    # used to go to the assembler (two subprocesses each) or, in the case of
+    # vsetvl, came out wrong. They are encoded here instead. The address of a CSR
+    # name is learned once from the assembler, so the accepted names stay
+    # exactly those of the toolchain; anything this path does not recognise
+    # exactly falls through to the old route.
     # tests/test_zicsr_fast_path.py compares this path with the assembler.
 
     _XREG = {f"x{i}": i for i in range(32)}
@@ -182,8 +183,10 @@ class HybridEncoder:
         return self._XREG[operand]  # KeyError for anything not spelled exactly
 
     def _csr_address(self, name: str) -> Optional[int]:
+        if re.fullmatch(r"0x[0-9a-f]{1,3}", name):
+            return int(name, 16)
         if not re.fullmatch(r"[a-z][a-z0-9_.]*", name):
-            return None  # numbers and expressions keep their old route
+            return None  # other numbers and expressions keep their old route
         key = (self.compiler.as_cmd, self.compiler.objcopy_cmd,
                self.compiler.default_march, name)
         cache = HybridEncoder._csr_address_cache
@@ -204,6 +207,14 @@ class HybridEncoder:
         try:
             if op in self._FIXED:
                 return self._FIXED[op] if not ops else None
+
+            if op == ".4byte" and len(ops) == 1 and re.fullmatch(r"0x[0-9a-f]{8}", ops[0]):
+                code = int(ops[0], 16)
+                return code if code & 3 == 3 else None  # else compressed instructions
+
+            if op == "vsetvl" and len(ops) == 3:
+                rd, rs1, rs2 = (self._xreg(o) for o in ops)
+                return 0x80007057 | (rs2 << 20) | (rs1 << 15) | (rd << 7)
 
             if op in self._FP_CSR_PSEUDO:
                 base, csr = self._FP_CSR_PSEUDO[op]

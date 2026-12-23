@@ -59,7 +59,7 @@ Usage:
     is_valid, actual_bytes = validator.validate_instruction("add x1, x2, x3")
 """
 
-from typing import Optional, Tuple, List, TYPE_CHECKING
+from typing import Optional, Sequence, Tuple, List, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from ..bug_filter.registry import FilterRegistry
@@ -218,6 +218,50 @@ class InstructionValidator:
         """Check if instruction triggers a known bug (legacy filter)."""
         return bug_filter.filter_known_bug(opcode, source_values)
 
+    def _check_filters_before(
+        self, instruction: str, opcode: str, source_values: List[int], s_pre: PreExecutionState
+    ) -> Optional[str]:
+        """Check the filters that need not know what the instruction does."""
+        if self.bug_filter_enable:
+            bug_name = self._check_bug_legacy(opcode, source_values)
+            if bug_name:
+                return bug_name
+        if self.precision_registry:
+            operands = [op.strip().rstrip(",") for op in instruction.split()[1:]]
+            ctx = self._build_filter_context(instruction, opcode, operands, s_pre)
+            return self.precision_registry.check_pre_execution(ctx)
+        return None
+
+    def passes_filters(self, instructions: Sequence[str]) -> bool:
+        """
+        Whether the bug filters accept a sequence of instructions that only
+        makes sense as a whole. It is taken back again.
+        """
+        if not self.bug_filter_enable and not self.precision_registry:
+            return True
+        code: List[Tuple[int, int]] = []
+        for instruction in instructions:
+            opcode, sources, _, immediate = self.parser.parse_instruction_full(instruction)
+            try:
+                if code:  # bring Spike to the state in front of the instruction
+                    self.spike_session.execute_sequence(*zip(*code), max_steps=1000)
+                source_values = [self._read_register(r) for r in sources]
+                if immediate is not None:
+                    source_values.append(immediate)
+                if self._check_filters_before(
+                    instruction, opcode, source_values, self._build_pre_execution_state()
+                ):
+                    return False
+            except RuntimeError:
+                return False
+            finally:
+                if code:
+                    self.spike_session.restore_checkpoint_and_reset()
+            # wfi changes nothing, but Spike would still be waiting after the rollback
+            if opcode != "wfi":
+                code += self.encoder.encode_sequence(instruction)
+        return True
+
     def _build_pre_execution_state(self) -> PreExecutionState:
         """
         Return a lazy pre-execution state proxy.
@@ -302,24 +346,9 @@ class InstructionValidator:
         if not self._check_xor_unique(opcode, xor_value) and not allow_duplicate:
             return False, 0
 
-        if self.bug_filter_enable:
-            bug_name = self._check_bug_legacy(opcode, source_values)
-            if bug_name:
-                return False, 0
-
-        s_pre = None
-        if self.precision_registry:
-            s_pre = self._build_pre_execution_state()
-            operands = (
-                [op.strip().rstrip(",") for op in instruction.split()[1:]]
-                if len(instruction.split()) > 1
-                else []
-            )
-            ctx = self._build_filter_context(instruction, opcode, operands, s_pre)
-
-            pre_reason = self.precision_registry.check_pre_execution(ctx)
-            if pre_reason:
-                return False, 0
+        s_pre = self._build_pre_execution_state()
+        if self._check_filters_before(instruction, opcode, source_values, s_pre):
+            return False, 0
 
         try:
             if not self.spike_session.checkpoint_set:
@@ -332,7 +361,7 @@ class InstructionValidator:
             sizes = [sz for _, sz in instruction_seq]
             self.spike_session.execute_sequence(machine_codes, sizes)
 
-            if self.precision_registry and s_pre:
+            if self.precision_registry:
                 s_post = self._build_post_execution_state()
                 operands = (
                     [op.strip().rstrip(",") for op in instruction.split()[1:]]

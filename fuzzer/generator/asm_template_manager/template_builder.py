@@ -19,6 +19,7 @@ from .riscv_asm_syntex import AsmProgram, ArchConfig, CSR, Instruction, Comment,
 from .constants import *
 from .template_instance import TemplateInstance
 from .constants import TemplateType, HOOK_MAIN
+from .page_tables import PageTables
 import random
 # ==============================================================================
 # Private Helper Functions (Internal Use Only)
@@ -52,19 +53,27 @@ def _init_random_mem_region(p: AsmProgram) -> AsmProgram:
 # XiangShan mode Private Functions
 # ------------------------------------------------------------------------------
 
-def _xs_text_startup(p: AsmProgram) -> AsmProgram:
+def _xs_text_startup(p: AsmProgram, dive: bool) -> AsmProgram:
     """
     [XiangShan ] Build the startup sequence in .text (_start and early jumps):
     - Read mhartid/core ID
     - Jump to h0_start via jalr
     - Set MISA, kernel stack pointer, trap vector MTVEC/STVEC, VSSTATUS, initial MEPC
+
+    With -e, MISA keeps its reset value, because the value written here has no
+    H bit and would switch VS and VU mode off, and VSTVEC is set, because the
+    programs may delegate traps to VS mode. Memory types in page tables
+    (PBMTE), double traps in supervisor mode (DTE) and cache block operations
+    (CBZE, CBCFE, CBIE) are switched on or off at random, because cores differ
+    in what is on after reset.
     """
     p.globl(LBL_START).section(".text")
 
     p.label(LBL_START)
 
-    p.li("x13", "0x800000000084112d")
-    p.csrw(CSR.MISA, "x13")
+    if not dive:
+        p.li("x13", "0x800000000084112d")
+        p.csrw(CSR.MISA, "x13")
 
 
     p.label(LBL_TRAP_VEC_INIT)
@@ -81,12 +90,46 @@ def _xs_text_startup(p: AsmProgram) -> AsmProgram:
     vsstatus = (2 << 32) | (random.randint(1, 3) << 13) | (random.randint(1, 3) << 9)
     p.li("x13", f"0x{vsstatus:016x}")
     p.csrw(CSR.VSSTATUS, "x13", comment="VSSTATUS")
+    if dive:
+        p.la("x13", LBL_OTHER_EXP_S)
+        p.csrw(CSR.VSTVEC, "x13", comment="VSTVEC")
+        switches = random.choice((0, 1 << 62)) | random.choice((0, 1 << 59))
+        p.li("x13", switches | random.choice((0, 0xF0)))
+        for csr in ("menvcfg", "henvcfg", "senvcfg"):
+            p.csrw(csr, "x13", comment="PBMTE, DTE, CBZE, CBCFE, CBIE")
+        _dive_fill_registers(p)
 
     p.label(LBL_MEPC_SETUP)
     p.la("x13", LBL_INIT)
     p.csrw(CSR.MEPC, "x13")
 
 
+    return p
+
+
+def _dive_fill_registers(p: AsmProgram) -> AsmProgram:
+    """
+    [XiangShan, only with -e] Give the registers that _xs_init_reg() leaves out a
+    value, from the random data. After reset they are zero on Spike, but may be
+    anything on a simulated core, and with zeros in v0 a masked instruction does
+    nothing.
+    """
+    p.li("x13", 0x6600)
+    p.instr("csrs", "mstatus", "x13", comment="FS and VS on")
+    p.la("x14", f"{SYM_MEM_REGION} + {_MEM_WINDOW[0]}")
+    for group in range(0, 32, 8):
+        p.instr("vl8re64.v", f"v{group}", "(x14)")
+        p.instr("addi", "x14", "x14", "128")  # for VLEN = 128
+    loads = [("ld", f"x{r}") for r in range(16, 30)]
+    loads += [(random.choice(("flh", "flw", "fld")), f"f{r}") for r in range(12, 32)]
+    for number, (load, register) in enumerate(loads):
+        p.instr(load, register, f"{8 * number}(x14)")
+    # Zero on Spike after every rollback, but not on the core after reset
+    for csr in ("vsscratch", "stimecmp", "vstimecmp"):
+        p.csrw(csr, "x0")
+    # The core does not reset these at all
+    p.csrw("tdata2", "x0")
+    p.csrw("0x740", "x0", comment="mnscratch")
     return p
 
 
@@ -271,6 +314,186 @@ def _exception_vector(p: AsmProgram) -> AsmProgram:
     p.csrw(CSR.SEPC, "x13")
     p.instr("sret")
     p.option("rvc")
+    return p
+
+
+def _dive_trap_handlers(p: AsmProgram, hypervisor: bool = False) -> AsmProgram:
+    """
+    [All cores, only with -e] Trap handlers for programs that change the
+    privilege level, delegate traps and take interrupts.
+
+    - An exception skips the instruction that raised it. That takes 11 steps, or
+      13 after a page fault, so that a core still has the instructions before the
+      trap in flight when the program goes on.
+    - An ecall with MACHINE_MODE_REQUEST in a7 also continues in machine mode, no
+      matter which of the two handlers it reaches first. That clears a7, so the
+      next ecall is an ordinary one again.
+    - A fetch outside the program comes from a jump to an address where nothing
+      can be fetched. The program goes on at the return address in t5.
+    - If page tables or PMP keep a mode from fetching the program itself, it goes
+      on in machine mode, at the same instruction. So it does after a double trap,
+      because that may hide such a fault.
+    - An interrupt disables all interrupts and goes on where it came from. Its
+      source stays pending and would otherwise interrupt again at once. The
+      interrupts of VS mode (hypervisor=True) are taken back altogether.
+
+    Both labels are vector tables: exceptions, and all interrupts in direct
+    mode, enter at the first entry, vectored interrupts at the entry of their
+    cause. Only x13 is overwritten, as in the handlers used without -e, and
+    x30 (t5) by a request, which the programs of -e leave alone otherwise.
+
+    The program behind the handlers starts on a page of its own, because page
+    tables let user mode execute one but not the other.
+    """
+    p.option("norvc")
+    for table, exception, interrupt in (
+        (LBL_OTHER_EXP, "m_trap", "m_interrupt"),
+        (LBL_OTHER_EXP_S, "s_trap", "s_interrupt"),
+    ):
+        p.label(table)
+        p.instr("j", exception)
+        for _ in range(15):
+            p.instr("j", interrupt)
+        # Some cores want 256-byte alignment for vectored mode. The first table
+        # is aligned by the .align 12 at the end of the register setup.
+        p.directive("zero", str(256 - 16 * 4))
+
+    # Machine mode
+    p.label("m_trap")
+    _dive_skip_instruction(
+        p, CSR.MEPC, CSR.MCAUSE, "m_skip", request="m_request", other="m_other"
+    )
+    p.mret()
+    p.label("m_request")
+    p.csrr("x13", CSR.MCAUSE)
+    p.instr("addi", "x13", "x13", "-8")
+    p.instr("bltz", "x13", "m_skip", comment="not an ecall")
+    p.li("x13", 0x1800)
+    p.instr("csrs", "mstatus", "x13", comment="MPP = machine mode")
+    p.li("a7", 0)
+    p.instr("j", "m_skip")
+    p.label("m_other")
+    _dive_find_fetch_fault(
+        p, CSR.MEPC, CSR.MCAUSE, "m_fetch", interrupt="m_interrupt", skip="m_skip", outside="m_outside"
+    )
+    p.li("x13", 0x1800)
+    p.instr("csrs", "mstatus", "x13", comment="MPP = machine mode")
+    p.mret()
+    p.label("m_outside")
+    p.csrw(CSR.MEPC, "x30")
+    p.mret()
+    p.label("m_interrupt")
+    p.csrw(CSR.MIE, "x0")
+    if hypervisor:
+        p.instr("csrw", "hvip", "x0")
+    p.mret()
+
+    # Supervisor mode, or virtual supervisor mode with its copies of the CSRs
+    p.label("s_trap")
+    _dive_skip_instruction(
+        p, CSR.SEPC, CSR.SCAUSE, "s_skip", request="s_pass_on", other="s_other"
+    )
+    p.label("s_return")
+    p.instr("sret")
+    # With mstatus.TSR, sret traps and is skipped. The program goes on in machine
+    # mode then, because page tables may not let supervisor mode execute it.
+    p.label("s_leave")
+    _dive_branch_if_outside(p, CSR.SEPC, "s_request")
+    p.csrr("x30", CSR.SEPC)
+    p.label("s_request")
+    p.li("a7", MACHINE_MODE_REQUEST)
+    p.instr("ecall")
+    p.jalr("x0", "x30", 0)
+    p.label("s_pass_on")
+    p.csrr("x13", CSR.SCAUSE)
+    p.instr("addi", "x13", "x13", "-8")
+    p.instr("bnez", "x13", "s_skip", comment="not an ecall from user mode")
+    # Pass the request on and go on here in machine mode. sepc is read before,
+    # because in VS mode it is a copy that machine mode sees elsewhere.
+    p.csrr("x30", CSR.SEPC)
+    p.instr("ecall")
+    p.jalr("x0", "x30", 4)
+    p.label("s_other")
+    _dive_find_fetch_fault(
+        p, CSR.SEPC, CSR.SCAUSE, "s_fetch", interrupt="s_interrupt", skip="s_skip", outside="s_outside"
+    )
+    p.instr("j", "s_leave")
+    p.label("s_outside")
+    p.csrw(CSR.SEPC, "x30")
+    p.instr("j", "s_return")
+    p.label("s_interrupt")
+    p.csrw(CSR.SIE, "x0")
+    if hypervisor:
+        # An interrupt of VS mode: 1, 5 or 9 in VS mode, 2, 6 or 10 in HS mode
+        p.csrw(CSR.SIP, "x0")
+        p.csrr("x13", CSR.SCAUSE)
+        p.instr("andi", "x13", "x13", "2")
+        p.instr("beqz", "x13", "s_return")
+        p.instr("csrw", "hie", "x0")
+        p.instr("csrw", "hvip", "x0")
+    p.instr("j", "s_return")
+    p.option("rvc")
+    p.align(12)
+    return p
+
+
+def _dive_skip_instruction(
+    p: AsmProgram, epc: CSR, cause: CSR, skip: str, request: str, other: str
+) -> AsmProgram:
+    """
+    Move the exception pc to the next instruction if the cause is an illegal
+    instruction, a breakpoint, an ecall, or a load or store that is misaligned
+    or not allowed. Go to other labels for all other causes and if a7 says that
+    an ecall is a request. They may come back to `skip`.
+    """
+    p.csrr("x13", cause)
+    p.instr("addi", "x13", "x13", "-2")
+    p.instr("sltiu", "x13", "x13", "10", comment="1 for causes 2 to 11")
+    p.instr("beqz", "x13", other)
+    p.instr("addi", "x13", "a7", str(-MACHINE_MODE_REQUEST))
+    p.instr("beqz", "x13", request)
+    p.label(skip)
+    p.csrr("x13", epc)
+    p.instr("addi", "x13", "x13", "4")
+    p.csrw(epc, "x13")
+    return p
+
+
+def _dive_find_fetch_fault(
+    p: AsmProgram, epc: CSR, cause: CSR, fetch: str, interrupt: str, skip: str, outside: str
+) -> AsmProgram:
+    """
+    Go on behind this code, at the label `fetch`, if an instruction of the
+    program could not be fetched, or after a double trap. Go to the other labels
+    for an interrupt, for an instruction that was fetched, and for an address
+    outside the program.
+    """
+    p.csrr("x13", cause)
+    p.instr("addi", "x13", "x13", "-13")
+    p.instr("andi", "x13", "x13", "-11", comment="0 for page faults: causes 13, 15, 21 and 23")
+    p.instr("beqz", "x13", skip)
+    p.csrr("x13", cause)
+    p.instr("bltz", "x13", interrupt)
+    for difference, trap in (
+        (1, "instruction access fault"),
+        (11, "instruction page fault"),
+        (4, "double trap"),
+        (4, "instruction guest-page fault"),
+    ):
+        p.instr("addi", "x13", "x13", str(-difference))
+        p.instr("beqz", "x13", fetch, comment=trap)
+    p.instr("j", skip)
+    p.label(fetch)
+    _dive_branch_if_outside(p, epc, outside)
+    return p
+
+
+def _dive_branch_if_outside(p: AsmProgram, epc: CSR, label: str) -> AsmProgram:
+    """Go to a label if the exception pc is not in the program, where t5 holds the return address."""
+    p.csrr("x13", epc)
+    p.instr("srli", "x13", "x13", "20")
+    p.instr("addi", "x13", "x13", str(-0x800), comment="0 from 0x80000000 to 0x800fffff")
+    p.instr("bnez", "x13", label)
     return p
 
 
@@ -1547,7 +1770,7 @@ def _common_support_routines(p: AsmProgram) -> AsmProgram:
 # Public Template Build Functions
 # ==============================================================================
 
-def build_template_xiangshan(arch: ArchConfig) -> AsmProgram:
+def build_template_xiangshan(arch: ArchConfig, dive: bool = False) -> AsmProgram:
     """
     Build complete XiangShan template.
 
@@ -1555,10 +1778,17 @@ def build_template_xiangshan(arch: ArchConfig) -> AsmProgram:
     """
     p = AsmProgram(arch=arch)
 
-    _xs_text_startup(p)
+    if dive:
+        # The -march of the seeds names what their instructions need, but the
+        # registers and the state changes of -e are the ones that the core has
+        p.option("arch, +v, +zfh")
+    _xs_text_startup(p, dive)
     _xs_init(p)
     _xs_init_reg(p)
-    _exception_vector(p)
+    if dive:
+        _dive_trap_handlers(p, hypervisor=True)
+    else:
+        _exception_vector(p)
     # _common_test_done(p)
     _common_main_with_hook(p)
     _common_support_routines(p)
@@ -1567,7 +1797,7 @@ def build_template_xiangshan(arch: ArchConfig) -> AsmProgram:
     return p
 
 
-def build_template_nutshell(arch: ArchConfig) -> AsmProgram:
+def build_template_nutshell(arch: ArchConfig, dive: bool = False) -> AsmProgram:
     """
     Build complete NutShell M-mode template.
 
@@ -1578,7 +1808,7 @@ def build_template_nutshell(arch: ArchConfig) -> AsmProgram:
     _nutshell_m_text_startup(p)
     _nutshell_m_machine_mode_init(p)
     _nutshell_init_reg(p)  
-    _exception_vector(p)
+    (_dive_trap_handlers if dive else _exception_vector)(p)
     # _common_test_done(p)
     _nutshell_m_main_with_hook(p)
     _common_support_routines(p)
@@ -1587,7 +1817,7 @@ def build_template_nutshell(arch: ArchConfig) -> AsmProgram:
     return p
 
 
-def build_template_rocket(arch: ArchConfig) -> AsmProgram:
+def build_template_rocket(arch: ArchConfig, dive: bool = False) -> AsmProgram:
     """
     Build complete Rocket template.
 
@@ -1611,7 +1841,7 @@ def build_template_rocket(arch: ArchConfig) -> AsmProgram:
     _rocket_init_reg(p)
 
     # Exception handlers
-    _rocket_exception_vector(p)
+    (_dive_trap_handlers if dive else _rocket_exception_vector)(p)
 
     # Main section with hook
     _common_main_with_hook(p)
@@ -1653,7 +1883,7 @@ def build_template_testxs_u_mode(arch: ArchConfig) -> AsmProgram:
     return p
 
 
-def build_template_cva6(arch: ArchConfig) -> AsmProgram:
+def build_template_cva6(arch: ArchConfig, dive: bool = False) -> AsmProgram:
     """
     Build complete CVA6 template.
 
@@ -1677,7 +1907,7 @@ def build_template_cva6(arch: ArchConfig) -> AsmProgram:
     _cva6_init_reg(p)
 
     # Exception handlers
-    _cva6_exception_vector(p)
+    (_dive_trap_handlers if dive else _cva6_exception_vector)(p)
 
     # Main section with hook
     _common_main_with_hook(p)
@@ -2003,7 +2233,7 @@ def _boom_data_sections(p: AsmProgram) -> AsmProgram:
     return p
 
 
-def build_template_boom(arch: ArchConfig) -> AsmProgram:
+def build_template_boom(arch: ArchConfig, dive: bool = False) -> AsmProgram:
     """
     Build complete BOOM template.
 
@@ -2027,7 +2257,7 @@ def build_template_boom(arch: ArchConfig) -> AsmProgram:
     _boom_init_reg(p)
 
     # Exception handlers
-    _boom_exception_vector(p)
+    (_dive_trap_handlers if dive else _boom_exception_vector)(p)
 
     # Main section with hook
     _common_main_with_hook(p)
@@ -2390,13 +2620,16 @@ def random_mstatus_rv64_h():
 # Template Factory Function
 # ==============================================================================
 
-def build_template(template_type: TemplateType, arch: ArchConfig) -> AsmProgram:
+def build_template(
+    template_type: TemplateType, arch: ArchConfig, dive: bool = False
+) -> AsmProgram:
     """
     Factory function to build template based on type.
 
     Args:
         template_type: The type of template to build (from TemplateType enum)
         arch: Architecture configuration (RV32/RV64, ISA extensions)
+        dive: Use the trap handlers that programs generated with -e rely on
 
     Returns:
         AsmProgram with the complete template
@@ -2418,7 +2651,7 @@ def build_template(template_type: TemplateType, arch: ArchConfig) -> AsmProgram:
     if builder is None:
         raise ValueError(f"Unknown template type: {template_type}")
 
-    return builder(arch)
+    return builder(arch, dive)
 
 
 # ==============================================================================
@@ -2427,7 +2660,8 @@ def build_template(template_type: TemplateType, arch: ArchConfig) -> AsmProgram:
 
 def create_template_instance(
     arch: ArchConfig,
-    template_type: str
+    template_type: str,
+    dive: bool = False,
 ) -> TemplateInstance:
     """
     Factory function to create a fresh template instance with random values.
@@ -2438,6 +2672,7 @@ def create_template_instance(
     Args:
         arch: Architecture configuration (RV32/RV64, ISA extensions)
         template_type: Type of template to use. If None, randomly selects from all 5 types.
+        dive: Use the trap handlers that programs generated with -e rely on
 
     Returns:
         TemplateInstance ready for use with independently generated random content
@@ -2446,7 +2681,12 @@ def create_template_instance(
 
     template_type_enum = TemplateType(template_type)
 
-    program = build_template(template_type_enum, arch)
+    program = build_template(template_type_enum, arch, dive)
+    page_tables = None
+    if dive:
+        page_tables = PageTables()
+        program.section(".mem_region", flags="aw", sect_type="@progbits")
+        page_tables.add_to(program)
     hook_idx = program.get_hook_idx(HOOK_MAIN)
 
     return TemplateInstance(
@@ -2454,5 +2694,6 @@ def create_template_instance(
         footer = program.render_slice(hook_idx + 1, len(program.nodes)),
         template_type = template_type_enum,
         isa = arch.get_isa(),
-        arch_bits = arch.get_arch_bits()
+        arch_bits = arch.get_arch_bits(),
+        page_tables = page_tables,
     )

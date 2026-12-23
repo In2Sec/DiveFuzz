@@ -12,7 +12,10 @@
 # See the Mulan PSL v2 for more details.
 
 from dataclasses import dataclass
+from typing import Optional
+
 from .constants import TemplateType
+from .page_tables import PageTables
 
 
 @dataclass(frozen=True)
@@ -29,12 +32,14 @@ class TemplateInstance:
         template_type: The type of template used (M-mode, S-mode, U-mode variants)
         isa: ISA string (e.g., 'rv64gc')
         arch_bits: Architecture bit width (32 or 64)
+        page_tables: The page tables in the data sections, only with -e
     """
     header: str
     footer: str
     template_type: TemplateType
     isa: str
     arch_bits: int
+    page_tables: Optional[PageTables] = None
 
     def get_complete_template(self, instructions: str) -> str:
         """

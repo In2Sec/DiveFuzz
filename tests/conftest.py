@@ -1,3 +1,4 @@
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -14,6 +15,20 @@ TEMPLATES = ["xiangshan", "nutshell", "rocket", "cva6", "boom"]
 
 # The -march that fuzzer/utils/elf_to_img.py uses for RV64 seeds.
 MARCH = "rv64gcv_zicsr_zifencei_zfh_zba_zbb_zbkc_zbc_zbkb_zbs_zmmul_zknh_zkne_zknd_zbkx_zfhmin"
+
+
+def _diversified_generation_available():
+    engine = REPO / "ref" / "riscv-isa-sim-adapter" / "spike_engine"
+    has_engine = importlib.util.find_spec("spike_engine") is not None or any(engine.glob("spike_engine*.so"))
+    has_dict = (FUZZER / "generator" / "reg_analyzer" / "riscv-opcodes" / "instr_dict.json").is_file()
+    tools = ["dtc"] + [f"riscv64-unknown-elf-{t}" for t in ("as", "ld", "objcopy", "objdump")]
+    return has_engine and has_dict and all(shutil.which(t) for t in tools)
+
+
+needs_spike = pytest.mark.skipif(
+    not _diversified_generation_available(),
+    reason="needs the built spike_engine, riscv-opcodes/instr_dict.json, dtc and RISC-V binutils on PATH",
+)
 
 
 @pytest.fixture(scope="session")
@@ -42,10 +57,10 @@ def tools(assembler):
     return assembler, objcopy
 
 
-def assemble(assembler, source):
+def assemble(assembler, source, march=MARCH):
     """Assemble one .S file; return the assembler's error output ('' if it succeeded)."""
     proc = subprocess.run(
-        [assembler, f"-march={MARCH}", str(source), "-o", os.devnull],
+        [assembler, f"-march={march}", str(source), "-o", os.devnull],
         capture_output=True,
         text=True,
     )

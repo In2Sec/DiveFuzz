@@ -98,7 +98,7 @@ class SpikeSession:
         if not SPIKE_ENGINE_AVAILABLE:
             raise RuntimeError(
                 "spike_engine not available. "
-                "Build it at ref/riscv-isa-sim-checkpoint/spike_engine"
+                "Build it at ref/riscv-isa-sim-adapter/spike_engine"
             )
 
         self.elf_path = elf_path

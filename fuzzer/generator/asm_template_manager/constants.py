@@ -43,6 +43,10 @@ HOOK_MAIN                  = "MAIN_BODY_HOOK"
 HOOK_OTHER_EXP_M           = "HOOK_OTHER_EXP_M"
 HOOK_OTHER_EXP_S           = "HOOK_OTHER_EXP_S"
 
+# With -e, a program that executes ecall with this value in a7 continues in
+# machine mode, see _dive_trap_handlers in template_builder.py
+MACHINE_MODE_REQUEST       = 0x5D3
+
 LBL_STVEC_HANDLER          = "stvec_handler"
 LBL_SMODE_EXC_HANDLER      = "smode_exception_handler"
 LBL_OTHER_EXP_S            = "other_exp_s"

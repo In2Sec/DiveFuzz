@@ -89,7 +89,8 @@ def modify_instruction_inc(ori_instr, increase_prob, extension):
     if contains_special and random.random() >= 0.05:
         return ori_instr
 
-    instr_parts = ori_instr.split()
+    # The target of a jump in the seeds of -e, such as ". + 20", is one operand
+    instr_parts = re.sub(r"\. ([+-]) (?=\d)", r".\1", ori_instr).split()
     # Check if there is a section label
     instr_key_index = 1 if ':' in instr_parts[0] else 0
     instr_key = instr_parts[instr_key_index]

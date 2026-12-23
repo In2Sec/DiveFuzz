@@ -1,14 +1,19 @@
-"""M-1 rejects misaligned loads and stores, and no other instruction."""
+"""
+M-1 rejects misaligned loads and stores, and no other instruction. A sequence
+that only works as a whole is checked instruction by instruction.
+"""
 
 import re
 from types import SimpleNamespace
 
 import pytest
 
+from generator.bug_filter import FilterResult, create_registry_for_architecture, pre_execution_filter
 from generator.bug_filter.arch.xs_filters import m1_misaligned_filter
 from generator.bug_filter.context import FilterContext
 from generator.instr_generator.formats import INSTRUCTION_FORMATS
 from generator.instr_generator.memory_manager import MemoryAccessManager
+from generator.reg_analyzer.instruction_validator import InstructionValidator
 
 BASE = 0x80002000
 
@@ -56,3 +61,46 @@ def test_lr_sc_must_be_aligned(ordering):
             instruction = operation.format(size + ordering)
             assert not _rejects(instruction, BASE)
             assert _rejects(instruction, BASE + width // 2)
+
+
+class CountingSpike:
+    """Every register holds the number of instructions that ran since the last rollback."""
+
+    ran = 0
+
+    def execute_sequence(self, codes, sizes, max_steps):
+        self.ran += len(codes)
+
+    def restore_checkpoint_and_reset(self):
+        self.ran = 0
+
+    def get_xpr(self, register):
+        return self.ran
+
+
+@pytest.mark.parametrize("rejected, passes", [(None, True), ("csrrs", False), ("mret", False)])
+def test_a_sequence_is_checked_instruction_by_instruction(rejected, passes):
+    seen = []
+
+    @pre_execution_filter(name="recorder")
+    def recorder(ctx):
+        seen.append((ctx.opcode, ctx.s_pre.get_xpr(5)))
+        return FilterResult.reject("test") if ctx.opcode == rejected else FilterResult.accept()
+
+    registry = create_registry_for_architecture("xs")
+    registry.register(recorder)
+    spike = CountingSpike()
+    validator = InstructionValidator(
+        spike_session=spike,
+        encoder=SimpleNamespace(encode_sequence=lambda instruction: [(0x13, 4)]),
+        precision_registry=registry,
+        bug_filter_enable=False,
+    )
+    sequence = ("lui t5, 2", "wfi", "csrrs zero, mstatus, t5", "mret")
+    assert validator.passes_filters(sequence) == passes
+    # Every filter sees the state that the instructions before lead to. Spike
+    # would keep waiting after a rollback of wfi, so that one is not run.
+    expected = [("lui", 0), ("wfi", 1), ("csrrs", 1), ("mret", 2)]
+    names = [name for name, _ in expected]
+    assert seen == (expected if passes else expected[: names.index(rejected) + 1])
+    assert spike.ran == 0  # taken back

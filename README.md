@@ -140,7 +140,7 @@ seeds:
     # gen_only: false
     # parallelism
     threads: 128
-    # Whether to enable error elimination
+    # Whether to enable diversification, see "Diversified generation" below
     dive_enable: true
     # Generate or mutate
     mode: generate
@@ -200,6 +200,18 @@ DiveFuzz implements a three-tier logging system
    Stored at: `outputs/{configuration_file}-{seed_profile_name}_{seed_basename}.log`, like `outputs/your_test-divefuzz_ins_10_seed_0_.elf.log`
 
 
+## Diversified generation
+
+With `dive_enable: true` (`-e` for `python -m generator.main`) DiveFuzz runs every instruction on Spike while it generates a program, and puts the program together from what these trial runs show. Without it the extension weights alone decide, and none of the following applies.
+
+- **New inputs.** An instruction whose inputs were generated before gets other operands.
+- **Rare behavior.** Several candidates are tried for every place in the program. The one whose behavior came up least often so far is kept: the classes of its operands and results, the trap it raises, the privilege mode, the stores and results it depends on, the page table entry it meets, and so on. Vector instructions and jumps are taken as they come.
+- **Memory accesses that meet.** Loads and stores often touch the bytes of recent stores. They also cross cache lines and pages, unless a bug filter rules out misaligned accesses, as it does for XiangShan by default.
+- **Changes of the machine state.** In between, the program changes its privilege mode (on XiangShan VS and VU mode as well), delegates traps, takes interrupts and writes CSRs. It switches between page tables with all kinds of entries, restricts parts of the memory with PMP, and accesses and jumps to pages that are affected by this. Such a sequence is used only if the program can go on behind it. Its lines end with `# state change`, and the mutator leaves them alone.
+
+The numbers of generated behaviors are kept in `behaviors.counts` (8 MB) next to the seeds, so a later run into the same directory goes on where the last one stopped. The page tables make the ELF file of a seed about 90 KB larger. Diversified generation supports RV64.
+
+
 ## Running the tests
 
 ```shell
@@ -207,7 +219,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The tests check the instruction tables, the duplicate check behind `-e` and the state the templates set up, mutate every instruction once, and generate, mutate and assemble seeds for each template. Assembly needs `riscv64-unknown-elf-as` on `PATH` (or `RISCV_AS=/path/to/as`); without it those checks are skipped. The diversified-generation test runs only when the Spike engine, `instr_dict.json`, `dtc` and the RISC-V binutils are all available. CI runs the same tests on every push.
+The tests check the instruction tables, the parts of diversified generation (`-e`) and the state the templates set up, mutate every instruction once, and generate, mutate and assemble seeds for each template. Assembly needs `riscv64-unknown-elf-as` on `PATH` (or `RISCV_AS=/path/to/as`); without it those checks are skipped. The tests that generate whole seeds with `-e` run only when the Spike engine, `instr_dict.json`, `dtc` and the RISC-V binutils are all available. CI runs the same tests on every push.
 
 
 ## Affiliation

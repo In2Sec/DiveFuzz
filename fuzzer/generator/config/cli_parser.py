@@ -37,7 +37,8 @@ def create_parser():
         "--eliminate",
         dest="eliminate_enable",
         action="store_true",
-        help='Enable the constraint "Eliminate identical write-back data" (conflict avoidance)',
+        help="Diversified generation (RV64): choose instructions by trial runs on Spike, "
+        "and change the machine state in the middle of the programs",
     )
     parser.add_argument(
         "--architecture",

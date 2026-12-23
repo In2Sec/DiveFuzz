@@ -39,28 +39,13 @@ from ...reg_analyzer.spike_session import SpikeSession, SPIKE_ENGINE_AVAILABLE
 from ...reg_analyzer.instruction_validator import InstructionValidator
 from ...reg_analyzer.stateful_xor_cache import StatefulXORCache as XORCache
 from ...reg_analyzer.hybrid_encoder import HybridEncoder
+from ...dive import BehaviorCounts, DiveSession, mark_state_change, spike_isa
 from ...utils import list2str
 from .register_history import RegisterHistory
 from ...instr_generator.label_manager import LabelManager
 from ...config.config_manager import MAX_MUTATE_TIME
 from ...bug_filter import create_registry_for_architecture
 from ...bug_filter.arch import register_architecture_filters
-
-
-def execute_sequence_with_checkpoint(
-    spike_session, codes: List[int], sizes: List[int], max_steps: int = 10000
-) -> bool:
-    try:
-        spike_session.set_checkpoint()
-        spike_session.execute_sequence(codes, sizes, max_steps)
-        spike_session.confirm_instruction()
-        return True
-    except Exception:
-        try:
-            spike_session.restore_checkpoint_and_reset()
-        except Exception:
-            pass
-        return False
 
 
 def generate_forward_jump_instrs(
@@ -245,6 +230,7 @@ def generate_instructions(
     debug_config: dict = None,
     bug_filter_enable: bool = True,
     jump_enable: bool = True,
+    behavior_counts_state: dict = None,
 ):
     """
     Generate random RISC-V instructions for a single seed.
@@ -252,7 +238,7 @@ def generate_instructions(
     Args:
         instr_number: Number of instructions to generate
         seed_times: Seed index (used for filename)
-        eliminate_enable: Enable conflict elimination via Spike
+        eliminate_enable: Diversified generation (-e), see dive/session.py
         is_rv32: Use RV32 architecture
         arch: Architecture configuration for template creation
         template_type: Template type name
@@ -260,11 +246,17 @@ def generate_instructions(
         xor_cache_state: Serialized XORCache state from Master (via get_state_for_worker)
         architecture: Architecture for bug filtering ('xs', 'nts', 'rkt', 'kmh')
         debug_config: Debug configuration dict (see generate_instructions_parallel)
+        behavior_counts_state: Serialized BehaviorCounts from Master, only with
+            eliminate_enable
     """
 
     # Create fresh template instance for this seed with random type and values
     # This ensures each seed gets independent random content (MSTATUS, register init, etc.)
-    template = create_template_instance(arch, template_type)
+    template = create_template_instance(arch, template_type, dive=eliminate_enable)
+
+    # Chooses the instructions of an -e program, None without -e
+    dive = None
+    behavior_counts = None
 
     try:
         # Initialize Spike session for eliminate mode (checkpoint-based validation)
@@ -282,7 +274,9 @@ def generate_instructions(
                 # Create SpikeSession with total instruction capacity (including redundancy)
                 # This ensures spike_engine can handle pseudo-instruction expansion
                 spike_session = SpikeSession(
-                    elf_path, template.isa, instr_number + NOP_REDUNDANCY
+                    elf_path,
+                    spike_isa(template.isa, template_type),
+                    instr_number + NOP_REDUNDANCY,
                 )
                 if spike_session.initialize():
                     # Attach to shared XOR cache from Master process
@@ -291,10 +285,16 @@ def generate_instructions(
                     else:
                         raise RuntimeError("XOR cache state is None")
 
+                    behavior_counts = BehaviorCounts.from_worker_state(
+                        behavior_counts_state
+                    )
+
                     # Create validator with precision filter registry
                     encoder = HybridEncoder(quiet=True)
-                    precision_registry = create_registry_for_architecture(architecture)
-                    register_architecture_filters(architecture, precision_registry)
+                    precision_registry = None
+                    if bug_filter_enable:
+                        precision_registry = create_registry_for_architecture(architecture)
+                        register_architecture_filters(architecture, precision_registry)
                     validator = InstructionValidator(
                         spike_session=spike_session,
                         xor_cache=xor_cache,
@@ -354,6 +354,12 @@ def generate_instructions(
                 # Raise instead of returning, so the caller does not count a
                 # seed that was never written as generated.
                 raise RuntimeError(f"Failed to initialize Spike session: {e}") from e
+        elif eliminate_enable:
+            raise RuntimeError(
+                "spike_engine not available! Cannot use duplicate elimination mode.\n"
+                "Please build spike_engine at: ref/riscv-isa-sim-adapter/spike_engine\n"
+                "Or run without -e flag to disable duplicate elimination."
+            )
         else:
             # Non-eliminate mode: still create encoder for offset calculation
             try:
@@ -369,6 +375,14 @@ def generate_instructions(
         rs_history = RegisterHistory()
         frd_history = RegisterHistory()
         frs_history = RegisterHistory()
+        if validator is not None:
+            dive = DiveSession(
+                validator,
+                behavior_counts,
+                histories=(rd_history, rs_history, frd_history, frs_history),
+                weights=dict(zip(allowed_ext.allowed_ext, probabilities)),
+                template=template,
+            )
         entire_instrs = []
         instrs_filter = []
 
@@ -418,6 +432,13 @@ def generate_instructions(
             instr_number * 100
         )  # Allow up to 100x retries per instruction
 
+        if dive is not None:
+            max_bytes -= DiveSession.CLOSING_BYTES  # for dive.finish()
+            if v_ext_enable:
+                actual_bytes += dive.follow(v_instr_init)
+                if not actual_bytes:
+                    entire_instrs.clear()
+
         # Use while loop to properly track actual bytes
         # (for loop index cannot be modified in Python)
         while (
@@ -426,6 +447,14 @@ def generate_instructions(
             and total_instr_retry < MAX_TOTAL_INSTR_RETRY
         ):
             is_c_extension = False
+
+            if dive is not None:
+                state_change = dive.change_state(max_bytes - actual_bytes)
+                if state_change:
+                    entire_instrs.extend(mark_state_change(state_change))
+                    logical_instr_index += len(state_change)
+                    actual_bytes += 4 * len(state_change)
+                    continue
 
             # Unified extension selection based on configuration and probabilities
             extension = np.random.choice(allowed_ext.allowed_ext, p=probabilities)
@@ -448,6 +477,9 @@ def generate_instructions(
                 complete_instr = generate_new_instr(
                     instr, extension, rd_history, rs_history, frd_history, frs_history
                 )
+                if dive is not None and not dive.follow(complete_instr):
+                    total_instr_retry += 1
+                    continue
                 # ILL instructions are single 4-byte machine instructions
                 actual_bytes += 4
 
@@ -532,8 +564,8 @@ def generate_instructions(
                             # Initialize compiled_seq for fallback estimation
                             compiled_seq = None
 
-                            # If encoder and spike_session are available, compile and execute
-                            if encoder is not None and spike_session is not None:
+                            # With -e, compile and execute it
+                            if dive is not None:
                                 try:
                                     compiled_seq = encoder.compile_backward_loop(
                                         init_instr,
@@ -545,13 +577,11 @@ def generate_instructions(
                                 except Exception:
                                     compiled_seq = None
 
-                                # Execute with checkpoint protection if compilation succeeded
-                                if compiled_seq is not None:
-                                    execute_sequence_with_checkpoint(
-                                        spike_session,
-                                        compiled_seq.codes,
-                                        compiled_seq.sizes,
-                                    )
+                                if not dive.follow_jump(
+                                    compiled_seq, max_bytes - actual_bytes
+                                ):
+                                    total_instr_retry += 1
+                                    continue
 
                             # Append to output with labels (for assembly file readability)
                             entire_instrs.append(init_instr)
@@ -617,8 +647,8 @@ def generate_instructions(
                             # Initialize compiled_seq for fallback estimation
                             compiled_seq = None
 
-                            # If encoder and spike_session are available, compile and execute
-                            if encoder is not None and spike_session is not None:
+                            # With -e, compile and execute it
+                            if dive is not None:
                                 try:
                                     compiled_seq = encoder.compile_forward_jump(
                                         jump_instr, middle_instrs, label
@@ -626,13 +656,11 @@ def generate_instructions(
                                 except Exception:
                                     compiled_seq = None
 
-                                # Execute with checkpoint protection if compilation succeeded
-                                if compiled_seq is not None:
-                                    execute_sequence_with_checkpoint(
-                                        spike_session,
-                                        compiled_seq.codes,
-                                        compiled_seq.sizes,
-                                    )
+                                if not dive.follow_jump(
+                                    compiled_seq, max_bytes - actual_bytes
+                                ):
+                                    total_instr_retry += 1
+                                    continue
 
                             # Append to output with labels
                             # IMPORTANT: Use actual offset from compiled_seq instead of label reference
@@ -719,8 +747,8 @@ def generate_instructions(
                         # Initialize compiled_seq for fallback estimation
                         compiled_seq = None
 
-                        # If encoder and spike_session are available, compile and execute
-                        if encoder is not None and spike_session is not None:
+                        # With -e, compile and execute it
+                        if dive is not None:
                             try:
                                 compiled_seq = encoder.compile_indirect_jump(
                                     f"la {chosen_reg}, {{LABEL}}",
@@ -731,13 +759,9 @@ def generate_instructions(
                             except Exception:
                                 compiled_seq = None
 
-                            # Execute with checkpoint protection if compilation succeeded
-                            if compiled_seq is not None:
-                                execute_sequence_with_checkpoint(
-                                    spike_session,
-                                    compiled_seq.codes,
-                                    compiled_seq.sizes,
-                                )
+                            if not dive.follow_jump(compiled_seq, max_bytes - actual_bytes):
+                                total_instr_retry += 1
+                                continue
 
                         # Append to output with labels
                         # IMPORTANT: Use actual auipc+addi from compiled_seq instead of 'la' pseudo-instruction
@@ -771,86 +795,17 @@ def generate_instructions(
                         )  # la + jump + middle (la counts as 1 logical)
                         continue
 
-                    # --------- Instruction validation with duplicate elimination -----------
-                    # TODO Currently does not support spike debug for vector instructions (vec)
-
-                    if eliminate_enable and extension != "RV_V":
-                        # Use checkpoint-based validation with decoupled XOR and bug filtering
-                        if validator is not None:
-                            # Elimination varies the operands; which instructions a seed
-                            # contains is up to the extension weights. So an instruction
-                            # without operands (fence, ecall) is not checked for duplicates,
-                            # and the last attempt may repeat known inputs. Otherwise
-                            # instructions with few possible inputs (frrm, lr.w) would
-                            # vanish from all seeds after the first ones.
-                            has_operands = "{" in instrs_complete[instr]["format"]
-                            mutate_time = 0
-                            instr_actual_bytes = (
-                                4  # Default for single 4-byte instruction
-                            )
-                            while mutate_time < MAX_MUTATE_TIME:
-                                # Generate new instruction
-                                if is_rv32:
-                                    while True:
-                                        complete_instr = generate_new_instr(
-                                            instr,
-                                            extension,
-                                            rd_history,
-                                            rs_history,
-                                            frd_history,
-                                            frs_history,
-                                        )
-                                        if (
-                                            not any(
-                                                rv32_not_support_csr in complete_instr
-                                                for rv32_not_support_csr in rv32_not_support_csrs
-                                            )
-                                        ) and ("minstret" not in complete_instr):
-                                            break
-                                else:
-                                    complete_instr = generate_new_instr(
-                                        instr,
-                                        extension,
-                                        rd_history,
-                                        rs_history,
-                                        frd_history,
-                                        frs_history,
-                                    )
-
-                                # Validate instruction (auto-confirms if valid, auto-rejects if not)
-                                # Returns (is_valid, actual_bytes) where actual_bytes
-                                # reflects pseudo-instruction expansion in bytes
-                                is_valid, instr_actual_bytes = (
-                                    validator.validate_instruction(
-                                        complete_instr,
-                                        allow_duplicate=not has_operands
-                                        or mutate_time == MAX_MUTATE_TIME - 1,
-                                    )
-                                )
-                                if is_valid:
-                                    break
-                                mutate_time += 1
-
-                            # Update statistics
-                            if mutate_time >= MAX_MUTATE_TIME:
-                                resolve_duplicates_fail += 1
-                                # STRICT bug_filter enforcement:
-                                # Don't skip slot - re-select a different instruction type instead
-                                # This ensures blocked instructions (e.g., sc.w, lr.d, amo*) are never generated
-                                total_instr_retry += 1
-                                continue  # Re-iterate outer loop to select different instruction type
-                            else:
-                                resolve_duplicates += 1
-                                # Update actual bytes with the bytes from validator
-                                actual_bytes += instr_actual_bytes
-
-                        else:
-                            # Validator not available - spike_engine is required for duplicate elimination
-                            raise RuntimeError(
-                                "spike_engine not available! Cannot use duplicate elimination mode.\n"
-                                "Please build spike_engine at: ref/riscv-isa-sim-checkpoint/spike_engine\n"
-                                "Or run without -e flag to disable duplicate elimination."
-                            )
+                    if dive is not None:
+                        # -e chooses the instruction: the extension weights only
+                        # propose one, see dive/session.py
+                        chosen = dive.next_instruction(instr, extension)
+                        if chosen is None:
+                            resolve_duplicates_fail += 1
+                            total_instr_retry += 1
+                            continue
+                        complete_instr, instr_actual_bytes = chosen
+                        resolve_duplicates += 1
+                        actual_bytes += instr_actual_bytes
                     else:
                         # Non-eliminate mode: generate instruction with bug filter retry
                         retry_count = 0
@@ -906,6 +861,11 @@ def generate_instructions(
                 f"Check if too many instruction types are blocked by bug_filter."
             )
 
+        if dive is not None:
+            entire_instrs.extend(mark_state_change(dive.finish()))
+            max_bytes += DiveSession.CLOSING_BYTES
+            actual_bytes += DiveSession.CLOSING_BYTES
+
         # Pad with NOPs to match the NOP template layout
         # This ensures the assembly file compiles to the same memory layout as the spike template
         # max_bytes = (instr_number + NOP_REDUNDANCY) * 4 (each nop is 4 bytes)
@@ -953,12 +913,13 @@ def generate_instructions(
         return resolve_duplicates, resolve_duplicates_fail
 
     finally:
-        # Close XOR cache connection
-        if xor_cache is not None:
-            try:
-                xor_cache.close()
-            except Exception:
-                pass
+        # Detach from the shared tables
+        for table in (xor_cache, behavior_counts):
+            if table is not None:
+                try:
+                    table.close()
+                except Exception:
+                    pass
 
         # Clean up Spike session
         if spike_session is not None:

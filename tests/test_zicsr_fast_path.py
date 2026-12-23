@@ -2,7 +2,8 @@
 HybridEncoder's fast path must agree with the assembler it replaces.
 
 For every CSR name the generator can emit (plus names no assembler knows),
-every Zicsr instruction, the FP CSR pseudo-instructions, nop and fence.i:
+every Zicsr instruction, the FP CSR pseudo-instructions, nop, fence.i, vsetvl
+and .4byte:
 whenever the fast path returns a code, the assembler must accept the
 instruction and produce the same code; whenever the assembler accepts one of
 these forms, the fast path must handle it too (otherwise nothing is gained).
@@ -53,6 +54,12 @@ def _cases():
         yield f"fsflags {rd}, t2"
         yield f"fsrm {rd}"
         yield f"fsflags {rd}"
+        yield f"vsetvl {rd}, t1, t2"
+        yield f"vsetvl t0, {rd}, a7"
+    for address in ("0x0", "0x340", "0x5c3", "0xfff", "0x1000"):
+        yield f"csrrs a0, {address}, t1"
+    for word in ("0x0000d7ab", "0x0001803f"):
+        yield f".4byte {word}"
     for imm in ("0", "31", "32", "-1"):
         yield f"csrrwi a0, mscratch, {imm}"
     yield from LEFT_TO_ASSEMBLER
@@ -60,8 +67,11 @@ def _cases():
 
 
 # Valid forms the generator does not emit; the fast path leaves them to the
-# assembler on purpose (numeric CSR addresses, non-decimal immediates).
-LEFT_TO_ASSEMBLER = ["csrrw a0, 0x340, t1", "csrrwi a0, mscratch, 0x1f", "csrrwi a0, mscratch, 07"]
+# assembler on purpose (decimal CSR addresses, non-decimal immediates, words
+# that are compressed instructions).
+LEFT_TO_ASSEMBLER = [
+    "csrrw a0, 832, t1", "csrrwi a0, mscratch, 0x1f", "csrrwi a0, mscratch, 07", ".4byte 0x00000001",
+]  # fmt: skip
 
 
 def test_fast_path_matches_assembler(encoder, tools):
