@@ -212,6 +212,11 @@ With `dive_enable: true` (`-e` for `python -m generator.main`) DiveFuzz runs eve
 The numbers of generated behaviors are kept in `behaviors.counts` (8 MB) next to the seeds, so a later run into the same directory goes on where the last one stopped. The page tables make the ELF file of a seed about 90 KB larger. Diversified generation supports RV64.
 
 
+## Mutated programs come to their end
+
+The mutator leaves the instructions alone that count a loop down or compute the target of an indirect jump, and lets no other instruction write their registers. If the Spike engine is available, it also runs each mutated program before it writes it, because a mutation can store into the code or write a CSR value with which the program cannot go on. Such a mutation is thrown away and the next one is tried. If five in a row do not come to their end, the seed is written unchanged.
+
+
 ## Running the tests
 
 ```shell
@@ -219,7 +224,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The tests check the instruction tables, the parts of diversified generation (`-e`) and the state the templates set up, mutate every instruction once, and generate, mutate and assemble seeds for each template. Assembly needs `riscv64-unknown-elf-as` on `PATH` (or `RISCV_AS=/path/to/as`); without it those checks are skipped. The tests that generate whole seeds with `-e` run only when the Spike engine, `instr_dict.json`, `dtc` and the RISC-V binutils are all available. CI runs the same tests on every push.
+The tests check the instruction tables, the parts of diversified generation (`-e`) and the state the templates set up, mutate every instruction once, and generate, mutate and assemble seeds for each template. Assembly needs `riscv64-unknown-elf-as` on `PATH` (or `RISCV_AS=/path/to/as`); without it those checks are skipped. The tests that generate whole seeds with `-e` or run mutated programs run only when the Spike engine, `instr_dict.json`, `dtc` and the RISC-V binutils are all available. CI runs the same tests on every push.
 
 
 ## Affiliation

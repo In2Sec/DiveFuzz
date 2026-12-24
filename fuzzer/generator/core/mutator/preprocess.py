@@ -67,28 +67,12 @@ def preprocess_directory(directory):
 
     return processed_contents
 
-def replace_content(original_file_path, updated_content, new_file_path):
-    """Replace the main function content in an assembly file."""
-    with open(original_file_path, 'r') as file:
+def replace_main_function(file_path, instructions):
+    """The text of an assembly file with other instructions in its main function."""
+    with open(file_path, 'r') as file:
         lines = file.readlines()
 
-    start_index = -1
-    end_index = len(lines)
-    for i, line in enumerate(lines):
-        # TODO .align 2? changed to main
-        if 'main:' in line:
-            start_index = i + 1
-        elif 'write_tohost:' in line and start_index != -1:
-            # TODO should not ignore the last two instrs before write_tohost
-            end_index = i - 2
-            break
-
-    if start_index == -1 or end_index == len(lines):
-        print("NOTFOUND")
-        return
-
-    # Replace the content and apply join only to updated_content
-    new_content = lines[:start_index] + [list2str_without_indent(updated_content)] + lines[end_index:]
-
-    with open(new_file_path, 'w') as new_file:
-        new_file.writelines(new_content)
+    start = next(i for i, line in enumerate(lines) if 'main:' in line) + 1
+    # The two lines before write_tohost belong to the template, see extract_main_function
+    end = next(i for i in range(start, len(lines)) if 'write_tohost:' in lines[i]) - 2
+    return ''.join(lines[:start]) + list2str_without_indent(instructions) + ''.join(lines[end:])

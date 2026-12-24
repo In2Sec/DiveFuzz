@@ -15,7 +15,7 @@ import re
 import os
 import random
 import numpy as np
-from typing import List
+from typing import Callable, Dict, List, Optional
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from ...instr_generator import (
@@ -26,11 +26,14 @@ from ...instr_generator import (
     classify_instructions,
     find_instruction_extension,
 )
+from .jump_guard import JumpGuard
 from .modify_instr import (
     modify_instruction_dec,
     modify_instruction_inc,
 )
-from ...asm_template_manager import create_template_instance, TemplateInstance
+from .preprocess import replace_main_function
+from .trial_run import reaches_its_end
+from ...asm_template_manager import create_template_instance
 from ...asm_template_manager.riscv_asm_syntex import ArchConfig
 from ...utils import list2str_without_indent
 from ...reg_analyzer.nop_template_gen import generate_nop_elf
@@ -39,6 +42,9 @@ from ...reg_analyzer.instruction_validator import InstructionValidator
 from ...config.config_manager import MAX_MUTATE_TIME
 from ...bug_filter import bug_filter
 from ...dive import is_state_change, spike_isa
+
+# How often a program is mutated until Spike comes to its end
+MAX_TRIAL_RUNS = 5
 
 
 # Initial mutation, search within the current extension set.
@@ -67,7 +73,7 @@ def process_content(
         arch: Architecture configuration for template creation
     """
     # Create fresh template instance for this mutated file with random type and values
-    # A seed that changes the machine state needs the trap handlers of -e
+    # A seed that changes the machine state keeps its own; Spike then only needs a similar one
     lines = file_content.split("\n")
     mutable_lines = [line for line in lines if not is_state_change(line)]
     dive = len(mutable_lines) < len(lines)
@@ -138,7 +144,6 @@ def process_content(
         missing_ext,
     ) = classify_instructions(instruction_freq)
 
-    updated_content = []  # Store the mutated content
     instr_probabilities = {}  # Create a dictionary for storing probabilities
 
     for extension, instr_data in classified_instructions.items():
@@ -155,14 +160,84 @@ def process_content(
                     p_decs.get(count, 0.3) if count > mean else p_incs.get(count, 0.9)
                 )
                 instr_probabilities[instr] = prob
-    # Instructions in the mutated file
-    for line in lines:
+
+    # The guard keeps the jumps in order. What is left is rare and only shows when the
+    # program runs: a store into the code, or a CSR value with which it cannot go on.
+    guard = JumpGuard(lines)
+    for _ in range(MAX_TRIAL_RUNS):
+        instructions = _mutate_lines(
+            lines,
+            guard,
+            increase_queue,
+            decrease_queue,
+            instr_probabilities,
+            missing_ext,
+            validator,
+            eliminate_enable,
+            enable_ext,
+            exclude_extensions,
+        )
+        if dive:
+            # The state changes were tried with the page tables of this very file
+            program = replace_main_function(file_path, instructions)
+        else:
+            program = template.get_complete_template(
+                list2str_without_indent(instructions)
+            )
+        if reaches_its_end(program, arch.isa, spike_isa(arch.isa, template_type)):
+            break
+    else:
+        program = Path(file_path).read_text()  # no mutation works, so keep the seed
+
+    base_filename = os.path.basename(file_path)
+    new_filename = base_filename.replace(".S", "_mutated.S")
+    mutate_directory.mkdir(parents=True, exist_ok=True)
+    (mutate_directory / new_filename).write_text(program)
+
+    # Cleanup XOR cache
+    if xor_cache is not None:
+        xor_cache.cleanup()
+
+    # Cleanup Spike session
+    if spike_session is not None:
+        spike_session.cleanup()
+
+    return f"Processed {base_filename}"
+
+
+def _mutate_lines(
+    lines: List[str],
+    guard: JumpGuard,
+    increase_queue: List[str],
+    decrease_queue: List[str],
+    instr_probabilities: Dict[str, float],
+    missing_ext: List[str],
+    validator: Optional[InstructionValidator],
+    eliminate_enable: bool,
+    enable_ext: bool,
+    exclude_extensions: List[str],
+) -> List[str]:
+    """Mutate the instructions of a program line by line."""
+    updated_content = []
+
+    def mutate_within_limits(mutate: Callable[[], str]) -> str:
+        """Repeat a random mutation of the current line until the guard allows it."""
+        for _ in range(MAX_MUTATE_TIME):
+            result = mutate()
+            if guard.allows(index, result):
+                return segment_label + result
+        return line
+
+    for index, line in enumerate(lines):
         line_parts = line.split()
         if not line_parts:
             updated_content.append(line)
             continue
         if is_state_change(line):
             updated_content.append(line)  # these sequences only work as a whole
+            continue
+        if guard.keeps(index):
+            updated_content.append(line)  # a loop has to end, a jump to arrive
             continue
         # Check whether the line contains a section description (i.e., whether it contains a colon)
         if ":" in line_parts[0]:
@@ -222,7 +297,9 @@ def process_content(
 
                             # Validate instruction (returns (is_valid, actual_bytes))
                             # Internally handles: XOR uniqueness, bug filter, checkpoint restore/confirm
-                            is_valid, _ = validator.validate_instruction(modified_instr)
+                            is_valid = guard.allows(index, modified_instr) and (
+                                validator.validate_instruction(modified_instr)[0]
+                            )
                             if is_valid:
                                 updated_content.append(segment_label + modified_instr)
                             else:
@@ -232,10 +309,12 @@ def process_content(
                             # Failed to find unique instruction, keep original
                             updated_content.append(line)
                 else:
-                    modified_instr = modify_instruction_inc(
-                        line, prob, get_instruction_type(instr_name)
+                    modified_instr = mutate_within_limits(
+                        lambda: modify_instruction_inc(
+                            line, prob, get_instruction_type(instr_name)
+                        )
                     )
-                    updated_content.append(segment_label + modified_instr)
+                    updated_content.append(modified_instr)
 
             else:
                 updated_content.append(line)
@@ -279,13 +358,15 @@ def process_content(
                                 random_increase_instr = random.choice(
                                     no_label_increase_queue
                                 )
-                            modified_instr = modify_instruction_dec(
-                                line,
-                                random_increase_instr,
-                                1,
-                                get_instruction_type(random_increase_instr),
+                            modified_instr = mutate_within_limits(
+                                lambda: modify_instruction_dec(
+                                    line,
+                                    random_increase_instr,
+                                    1,
+                                    get_instruction_type(random_increase_instr),
+                                )
                             )
-                            updated_content.append(segment_label + modified_instr)
+                            updated_content.append(modified_instr)
                     # Enable extension
                     else:
                         # Filter instructions excluding certain categories and extensions
@@ -314,58 +395,22 @@ def process_content(
                                 random_increase_instr = random.choice(
                                     no_label_increase_queue
                                 )
-                            modified_instr = modify_instruction_dec(
-                                line,
-                                random_increase_instr,
-                                1,
-                                get_instruction_type(random_increase_instr),
+                            modified_instr = mutate_within_limits(
+                                lambda: modify_instruction_dec(
+                                    line,
+                                    random_increase_instr,
+                                    1,
+                                    get_instruction_type(random_increase_instr),
+                                )
                             )
-                            updated_content.append(segment_label + modified_instr)
+                            updated_content.append(modified_instr)
                 else:
                     updated_content.append(line)
             else:
                 updated_content.append(line)
         else:
             updated_content.append(line)
-    base_filename = os.path.basename(file_path)
-    new_filename = base_filename.replace(".S", "_mutated.S")
-
-    new_file_path = os.path.join(mutate_directory, new_filename)
-
-    # TODO use template rather than replace content
-    # replace_content(file_path, updated_content, new_file_path)  # Assume updated_content is a list of strings
-    write_instructions_to_file(
-        new_file_path, list2str_without_indent(updated_content), template
-    )
-
-    # Cleanup XOR cache
-    if xor_cache is not None:
-        xor_cache.cleanup()
-
-    # Cleanup Spike session
-    if spike_session is not None:
-        spike_session.cleanup()
-
-    return f"Processed {base_filename}"
-
-
-def write_instructions_to_file(
-    new_filename: str, instructions: str, template: TemplateInstance
-):
-    """
-    Write mutated instructions to file with template wrapper.
-
-    Args:
-        new_filename: Output file path
-        instructions: Mutated instruction sequence
-        template: Template instance to wrap instructions
-    """
-    lines = template.get_complete_template(instructions)
-
-    os.makedirs(os.path.dirname(new_filename), exist_ok=True)
-
-    with open(new_filename, "w") as file:
-        file.writelines(lines)
+    return updated_content
 
 
 def count_instructions(processed_data):

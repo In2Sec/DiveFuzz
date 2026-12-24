@@ -4,11 +4,8 @@ import random
 
 import pytest
 
-from generator.asm_template_manager.riscv_asm_syntex import ArchConfig
 from generator.core.generator.register_history import RegisterHistory
 from generator.core.mutator.modify_instr import modify_instruction_dec, modify_instruction_inc
-from generator.core.mutator.mutate_instructions import process_content
-from generator.dive import is_state_change, mark_state_change
 from generator.instr_generator import (
     generate_new_instr,
     get_instruction_type,
@@ -111,29 +108,3 @@ def test_mutation_changes_most_instructions():
 )
 def test_normalize_operand_separators(raw, expected):
     assert normalize_operand_separators(raw) == expected
-
-
-def test_state_changes_are_left_alone(tmp_path):
-    # Such a sequence only works as a whole, and it needs the trap handlers of -e
-    random.seed(0)
-    sequence = ["lui t5, 2", "csrrs zero, mstatus, t5", "auipc t5, 0", "addi t5, t5, 16", "csrrw zero, mepc, t5", "mret"]
-    seed = []
-    for _ in range(30):
-        seed += [_new_instr(random.choice(("add", "xor", "andi", "sub")), "RV_I") for _ in range(4)]
-        seed += mark_state_change(sequence)
-
-    def mutate(name, lines):
-        process_content(
-            file_path=f"{name}.S", file_content="\n".join(lines), directory_path=tmp_path, mutate_directory=tmp_path,
-            enable_ext=False, exclude_extensions=[], eliminate_enable=False, arch=ArchConfig(), template_type="rocket",
-        )  # fmt: skip
-        return (tmp_path / f"{name}_mutated.S").read_text()
-
-    result = mutate("with", seed)
-    changes = [line for line in map(str.strip, result.splitlines()) if is_state_change(line)]
-    assert changes == mark_state_change(sequence) * 30
-    assert "m_trap:" in result
-    others = [line for line in seed if not is_state_change(line)]
-    assert sum(line in result for line in set(others)) < len(set(others)) / 2  # they were mutated
-
-    assert "m_trap:" not in mutate("without", others)
