@@ -3,6 +3,27 @@
 DiveFuzz is a diversified instruction generation approach designed specifically for RISC-V CPUs. Its core idea is to drive testing through dynamically diversified instruction write-back values, enabling effective exploration of CPU states. More details can be found in the [paper](https://dl.acm.org/doi/10.1145/3719027.3765167). In addition, the project is under active development and will continue to incorporate new extensions and features.
 
 
+## For AI agents
+
+Paste this into your coding agent and put in your core:
+
+```text
+Set up DiveFuzz (https://github.com/In2Sec/DiveFuzz), a RISC-V CPU fuzzer, and generate test programs for my core: CORE.
+CORE is xiangshan, rocket, cva6, boom or nutshell. For another RISC-V core, take the closest one and tell me why.
+
+1. Clone it and follow "Get Start" and "Requirements" in README.md up to instr_dict.json. Skip the CPU submodules in dut/. Ask me before you use sudo.
+2. In fuzzer/, run: python -m generator.main --generate -e --seeds 10 --template-type CORE --allowed-ext-name CORE --architecture CORE --out-dir out
+   Keep -e. It is the approach of the paper, and it is off by default.
+3. Look for "Successfully generated: 10/10 seeds" in the output. The exit code is 0 even if no program was generated.
+4. Ask me for the path of my emulator. Then copy demo.yaml.dev, set the paths, template_type, allowed_ext_name and architecture, and run: python run_dut.py --config FILE
+```
+
+
+## For humans
+
+The rest of this file explains the installation, the options and the tests.
+
+
 ## Get Start
 
 
