@@ -36,7 +36,7 @@ seeds:
     template_type: 'rocket'
     # # The following features are only effective when the mode is set to mutate
     # # In mutation mode, the path to the initial corpus
-    # mutate_input: /nfs/home/yangyanqi/xs-env-gzh/python/v-fu/new/seeds_output_inst_1000
+    # mutate_input: /path/out_seeds
     # # Enable instruction expansion mutation
     # enable_extension: true
     # # Excluded instruction extensions

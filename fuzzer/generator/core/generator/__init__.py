@@ -74,6 +74,11 @@ def generate_instructions_parallel(
 
     print("---Start generate instrs---")
     print(f"# Timeout per seed: {timeout_seconds}s")
+    if not eliminate_enable and not is_rv32:
+        print(
+            "# Diversified generation is off. "
+            "Turn it on with -e (dive_enable: true in the configuration file)."
+        )
 
     # Create shared XORCache for cross-process duplicate elimination
     # Uses shared memory Bloom Filter with optional file persistence

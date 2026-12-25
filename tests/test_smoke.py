@@ -2,7 +2,10 @@
 
 import pytest
 
-from conftest import TEMPLATES, assemble, needs_spike, run_generator
+from config.divefuzz_config import DiveFuzzArgConfig
+from config.dut_config import Config
+from conftest import FUZZER, TEMPLATES, assemble, needs_spike, run_generator
+from generator.config.cli_parser import create_parser
 from generator.dive import is_state_change
 
 SEEDS = 2
@@ -26,6 +29,7 @@ def test_generate_and_mutate(template, tmp_path, assembler):
     seeds = sorted(gen.glob("*.S"))
     assert len(seeds) == SEEDS, out[-3000:]
     assert f"Successfully generated: {SEEDS}/{SEEDS} seeds" in out
+    assert "Diversified generation is off" in out
 
     run_generator("--mutation", "--seed-dir", str(gen), "--mutate-out", str(mut), *common)
     mutated = sorted(mut.glob("*.S"))
@@ -56,6 +60,7 @@ def test_diversified_generation(template, extensions, tmp_path, assembler):
     for _ in range(2):
         out = run_generator("--generate", "--seeds", str(SEEDS), "--instr-number", "150", "--out-dir", str(gen), *common)
         assert f"Successfully generated: {SEEDS}/{SEEDS} seeds" in out, out[-3000:]
+        assert "Diversified generation is off" not in out
     assert (gen / "behaviors.counts").is_file()
     seeds = sorted(gen.glob("*.S"))
     assert len(seeds) == SEEDS
@@ -77,3 +82,18 @@ def test_missing_instr_dict_says_how_to_generate_it(tmp_path):
 
     with pytest.raises(FileNotFoundError, match="python -m riscv_opcodes"):
         InstructionEncoder(instr_dict_path=tmp_path / "instr_dict.json")
+
+
+@pytest.mark.parametrize("name", ["demo.yaml.dev", "demo.yaml.example"])
+def test_example_configurations_turn_diversified_generation_on(name):
+    config = Config.from_yaml(str(FUZZER / name))
+    assert [seed.divefuzz.dive_enable for seed in config.seeds if hasattr(seed, "divefuzz")] == [True]
+
+
+def test_configuration_file_knows_every_option_of_the_command_line():
+    """run_dut.py hands a DiveFuzzArgConfig to the code that reads the command line."""
+    options = vars(create_parser().parse_args([]))
+    config = DiveFuzzArgConfig()
+    assert [name for name in options if not hasattr(config, name)] == []
+    for name in ("stateful_xor_cache", "bug_filter_enable", "jump_enable", "eliminate_enable"):
+        assert getattr(config, name) == options[name], name

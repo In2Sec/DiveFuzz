@@ -26,7 +26,7 @@ Navigate to the dut directory and select your target RISC-V CPU for testing. **I
 cd dut
 
 # Example: XiangShan
-git submodule init XiangShan
+git submodule update --init XiangShan
 ```
 
 ## Requirements
@@ -46,7 +46,7 @@ We recommend version 2025.11.27; Older versions may have issues with certain ext
 The following dependencies are required to install Spike on Debian-based systems:
 
 ```
-apt-get install device-tree-compiler libboost-regex-dev libboost-system-dev
+apt-get install build-essential device-tree-compiler libboost-regex-dev libboost-system-dev
 ```
 
 Enter the submodule directory (`ref/riscv-isa-sim-adapter` and `ref/riscv-isa-sim`) to compile and install Spike.
@@ -210,6 +210,23 @@ With `dive_enable: true` (`-e` for `python -m generator.main`) DiveFuzz runs eve
 - **Changes of the machine state.** In between, the program changes its privilege mode (on XiangShan VS and VU mode as well), delegates traps, takes interrupts and writes CSRs. It switches between page tables with all kinds of entries, restricts parts of the memory with PMP, and accesses and jumps to pages that are affected by this. Such a sequence is used only if the program can go on behind it. Its lines end with `# state change`, and the mutator leaves them alone.
 
 The numbers of generated behaviors are kept in `behaviors.counts` (8 MB) next to the seeds, so a later run into the same directory goes on where the last one stopped. The page tables make the ELF file of a seed about 90 KB larger. Diversified generation supports RV64.
+
+
+## Comparing with DiveFuzz
+
+Diversified generation is the approach of the paper. On the command line it is off by default. An experiment that compares another tool with DiveFuzz should turn it on and set DiveFuzz up for the core under test, for example for CVA6:
+
+```shell
+cd fuzzer
+python -m generator.main --generate -e --seeds 1000 --instr-number 200 \
+    --template-type cva6 --allowed-ext-name cva6 --architecture cva6 \
+    --out-dir /path/seeds_output
+```
+
+- **Diversified generation.** Pass `-e`, or set `dive_enable: true` in the configuration file.
+- **Core.** Set the template, the instruction set and the filter: `--template-type`, `--allowed-ext-name` and `--architecture`, or `template_type`, `allowed_ext_name` and `architecture` in the configuration file. Each takes `xiangshan`, `rocket`, `cva6`, `boom` or `nutshell`. The instruction set does not follow the template. If it is not given, the command line uses `general` and the configuration file uses `base`, which has no compressed, CSR or vector instructions.
+- **Filter.** For XiangShan and Rocket, `-e` leaves out instructions whose results may differ between the core and Spike although both are correct, such as misaligned loads and stores. `--no-bug-filter` keeps them.
+- **Version.** State the commit, and use 21f5cd9 or a later one. Before b53daca, `-e` also rejected instructions that were no duplicates. Before 21f5cd9, some mutated programs never came to their end.
 
 
 ## Mutated programs come to their end

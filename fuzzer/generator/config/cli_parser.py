@@ -20,7 +20,7 @@ from ..asm_template_manager.constants import TemplateType
 
 def create_parser():
     parser = argparse.ArgumentParser(
-        description="Process some integers.",
+        description="Generate RISC-V test programs, or mutate existing ones.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
 

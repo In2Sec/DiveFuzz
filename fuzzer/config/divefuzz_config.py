@@ -45,6 +45,11 @@ class DiveFuzzArgConfig:
     enable_ext: bool = False
     exclude_ext: List[str] = field(default_factory=list)
 
+    # Same defaults as the command line of generator.main
+    stateful_xor_cache: bool = True
+    bug_filter_enable: bool = True
+    jump_enable: bool = True
+
     # Debug configuration (disabled by default for executor usage)
     debug: bool = False
     debug_mode: str = 'FULL'
